@@ -32,5 +32,8 @@ automatically.
 Engine integrations may inject `IWebSocketTransport`; libcurl 8.13+ WebSockets
 are optional. Older curl versions are deliberately not enabled because their
 fragmented-message metadata cannot satisfy this backend's reassembly contract.
-A curl-free build retains the same API and reports a typed transport
-unavailable error until an engine transport is supplied.
+On Windows the transport compiles with `NOMINMAX` set. CMake still builds it
+when the configure-time `ws`/`wss` probe cannot start; `makeCurlWebSocketTransport()`
+checks those protocols when the program runs. A curl-free build retains the
+same API and reports a typed transport unavailable error until an engine
+transport is supplied.

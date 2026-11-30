@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.95.1: the libcurl WebSocket transport builds on Windows.** MSVC compiles it, and CMake keeps it when the configure-time `ws`/`wss` probe cannot start (vcpkg's debug `libcurl-d.dll` is not on `PATH`). Your code needs no change. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`. See [MIGRATION.md](MIGRATION.md).
+
 **v0.95.0: a player's connection checks what it receives, and Application API v2.90.0.** A player's `Connection` delivers only what the realtime server signed for its app, reassigns on `TOKEN_EXPIRED` only when it is verified, reports a refused keepalive once (`Handlers::notPresent`, for realtime servers v0.51.0), and returns from `disconnect()` whatever is arriving. Every app-token answer carries `userId`, so the token calls need Application API v2.90.0. `admin().managedPlayers().removeMany` deletes up to 100 players in one call, a fleet refresh names its server by an `ip4` or an `ip6`, and `exec().orgComputeCeiling` reads an organization's compute ceiling. The SDK waits 30 seconds at most on a server's `retryAfterMs`. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
 
 **v0.94.1: the fleet session documents come from the published schema.** Your code needs no change. The published schema has carried Application API v2.89.1 since November 26, 2026, so the four documents that 0.94.0 wrote in its headers (`openFleetSession`, `refreshFleetSession`, `closeFleetSession`, and `execConnectAsServer`) are now generated from `operations/`, as every other document is, with the same text. See [MIGRATION.md](MIGRATION.md).
@@ -571,13 +573,16 @@ The wire and replication layers depend only on BSD/Winsock sockets and the
 The default HTTP transport works with older supported libcurl releases. The
 optional default WebSocket backend requires libcurl 8.13+ because older
 releases do not provide the fragmented-message semantics it needs. CMake
-feature-detects that backend; if support is absent (or
-`CROWDY_WITH_CURL_WEBSOCKETS=OFF`), the SDK builds with a clear no-default
-fallback and `makeCurlWebSocketTransport()` returns null; injected engine
-transports continue to work on Linux, macOS, and Windows. The factory also
-checks that the linked libcurl is 8.13+ and actually advertises both `ws` and
-`wss`, since some distributions expose the APIs while compiling those
-protocols out.
+feature-detects that backend. It is left out when those APIs are missing, when
+a probe that actually runs reports no `ws` or `wss`, or when
+`CROWDY_WITH_CURL_WEBSOCKETS=OFF`. A probe that cannot start (on Windows,
+vcpkg's debug DLL is often not on `PATH`) does not count as "no WebSockets":
+the transport is built, and `makeCurlWebSocketTransport()` checks the linked
+libcurl at run time. On Windows the transport is compiled with `NOMINMAX`, so
+`windows.h`'s `max` macro does not break it. Injected engine transports
+continue to work on Linux, macOS, and Windows. The factory also checks that
+the linked libcurl is 8.13+ and actually advertises both `ws` and `wss`, since
+some distributions expose the APIs while compiling those protocols out.
 
 `CROWDY_WITH_OPUS=ON` (default OFF) builds `crowdy/media/opus.hpp`'s libopus wrapper as the
 target `crowdy_opus`, which `CrowdyCPP::crowdy` then links and which defines `CROWDY_HAS_OPUS`.

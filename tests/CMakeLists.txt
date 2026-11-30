@@ -169,6 +169,17 @@ add_executable(windows_macros_test windows_macros_test.cpp)
 target_link_libraries(windows_macros_test PRIVATE crowdy)
 add_test(NAME windows_macros_test COMMAND windows_macros_test)
 
+# windows.h's max macro, restored after <limits> the way MSVC does it.
+add_executable(windows_curl_max_test windows_curl_max_test.cpp)
+target_include_directories(windows_curl_max_test PRIVATE
+  "${PROJECT_SOURCE_DIR}/src/graphql")
+add_test(NAME windows_curl_max_test COMMAND windows_curl_max_test)
+
+add_test(NAME curl_ws_probe_result
+  COMMAND ${CMAKE_COMMAND}
+    -D CROWDY_TEST_TMP=${CMAKE_CURRENT_BINARY_DIR}/curl-ws-probe
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/curl_ws_probe_result.cmake)
+
 if(NOT CROWDY_NO_EXCEPTIONS)
   if(CROWDY_WITH_OPENSSL)
     add_executable(crowdy_studio_test crowdy_studio_test.cpp)

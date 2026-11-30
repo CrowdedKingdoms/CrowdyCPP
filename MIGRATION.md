@@ -1,5 +1,13 @@
 # CrowdyCPP migration notes
 
+## 0.95.1 The libcurl WebSocket transport builds on Windows
+
+Your code needs no change. Pinned to CrowdyJS 18.41.0, the same as 0.95.0.
+
+- **MSVC compiles the transport.** `curl/curl.h` includes `windows.h`. Without `NOMINMAX`, that header's `max` macro breaks `std::numeric_limits<std::size_t>::max()` in `src/graphql/websocket_curl.cpp` (C4003, C2589) and the file does not compile. The target defines `NOMINMAX`, the source defines it again before the include, and the call is written `(std::numeric_limits<std::size_t>::max)()` so a restored macro cannot take it.
+- **A protocol probe that does not start no longer drops the transport.** CMake runs a small program to see whether libcurl advertises `ws` and `wss`. On Windows that program links vcpkg's debug `libcurl-d.dll`, which is not on `PATH`, so the process fails to start (`FAILED_TO_RUN`). That used to be read as "no WebSockets". The transport was left out, and every `ExecConnection` then failed with `NotConnected` ("no WebSocket transport"). A probe that does not start is inconclusive: the transport is built, CMake warns, and `makeCurlWebSocketTransport()` still returns null unless the loaded libcurl is 8.13 or newer and advertises both protocols. A probe that runs and reports neither protocol still leaves the transport out. On Windows, configure adds the libcurl DLL directory it can see (`lib/`'s sibling `bin/`, including `debug/bin`) to `PATH` for that probe only.
+- **CrowdyPy** vendors this tree and picks the fix up when it next re-vendors. Until then its Windows build of 0.95.0 still needs `NOMINMAX` on the curl WebSocket target and the vcpkg `bin` and `debug/bin` directories on `PATH` while configuring.
+
 ## 0.95.0 A player's connection checks what it receives, and Application API v2.90.0
 
 This release needs Application API v2.90.0 or later, because every call that answers an app token now selects

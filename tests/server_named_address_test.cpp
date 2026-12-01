@@ -159,6 +159,16 @@ std::vector<Refused> refusedFromHttps() {
       {"a WebSocket address in another estate", kTwo, "wss://ck.evil.tld", "evil.tld"},
       {"a ws address from https", kTwo, "ws://ck-va-2.prod.crowdedkingdoms.com", "ws://"},
       {"a WebSocket address on an IP literal", kTwo, "wss://203.0.113.7", "203.0.113.7"},
+      // A host is compared as it is written and never decoded, so one that an HTTP stack
+      // would decode or convert is refused (the security review of 0.96.0).
+      {"an encoded dot", "https://ck%2eevil.com", "", "evil.com"},
+      {"an encoded dot that would decode into the estate", "https://ck-va-2%2eprod.crowdedkingdoms.com", "",
+       "%2e"},
+      {"an encoded label inside the estate", "https://ck-va-%32.prod.crowdedkingdoms.com", "", "%32"},
+      {"a host outside ASCII", "https://ck-v\xC3\xA1-2.prod.crowdedkingdoms.com", "", "\xC3\xA1"},
+      {"an IPv6 literal with a zone id", "https://[fe80::1%25eth0]", "", "fe80"},
+      {"a WebSocket address with an encoded dot", kTwo, "wss://ck%2eevil.com", "evil.com"},
+      {"a WebSocket address outside ASCII", kTwo, "wss://ck-v\xC3\xA1-2.prod.crowdedkingdoms.com", "\xC3\xA1"},
   };
 }
 

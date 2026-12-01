@@ -12,6 +12,7 @@ using crowdy::graphql::estateHostname;
 using crowdy::graphql::isSameEstate;
 using crowdy::graphql::mayFollow;
 using crowdy::graphql::whyNotFollow;
+using crowdy::graphql::whyNotMove;
 
 namespace {
 
@@ -241,9 +242,66 @@ void testLookAlikesStayRefused() {
   CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com:8443/graphql?x=1"));
 }
 
+void testAHostIsNeverDecoded() {
+  // The security review of 0.96.0: this file compares host strings, and an HTTP stack may
+  // decode a percent-encoded host or convert a name outside ASCII before it connects. The
+  // rule does not decode to find out. It refuses.
+  const std::string host = "its host has a percent sign or a character outside ASCII";
+  // An encoded dot: one label here, `ck.evil.com` once decoded.
+  CHECK_EQ(why(kOn, "https://ck%2eevil.com"), host);
+  CHECK_EQ(why(kOn, "https://ck%2Eevil.com/graphql"), host);
+  // One that reads as the estate here and is another name once decoded, and the reverse.
+  CHECK_EQ(why(kOn, "https://evil.com%2fx.prod.crowdedkingdoms.com"), host);
+  CHECK_EQ(why(kOn, "https://evil%2ecom.crowdedkingdoms.com"), host);
+  CHECK_EQ(why(kOn, "https://ck-va-2%2eprod.crowdedkingdoms.com"), host);
+  // An encoded label inside the estate: `ck-va-%32` is not the name that was compared.
+  CHECK_EQ(why(kOn, "https://ck-va-%32.prod.crowdedkingdoms.com"), host);
+  CHECK_EQ(why(kOn, "https://%63k-va-2.prod.crowdedkingdoms.com/graphql"), host);
+  CHECK_EQ(why(kOn, "wss://ck-va-2.prod.crowdedkingdoms%2ecom"), host);
+  // A name outside ASCII, as UTF-8 bytes: the estate's letters with one of them accented,
+  // and a label of its own on the estate.
+  CHECK_EQ(why(kOn, "https://ck-va-2.prod.crowdedk\xC3\xADngdoms.com"), host);
+  CHECK_EQ(why(kOn, "https://ck-v\xC3\xA1-2.prod.crowdedkingdoms.com"), host);
+  CHECK_EQ(why(kOn, "https://\xE2\x93\x94vil.prod.crowdedkingdoms.com"), host);
+  // An IPv6 literal with a zone id, encoded as a URL writes it or bare, and to itself.
+  CHECK_EQ(why(kOn, "https://[fe80::1%25eth0]"), host);
+  CHECK_EQ(why("https://[fe80::1%25eth0]", "https://[fe80::1%25eth0]"), host);
+  CHECK_EQ(why("https://[fe80::1%eth0]:8443", "https://[fe80::1%eth0]:8443/graphql"), host);
+  CHECK(mayFollow("https://[fe80::1]", "https://[fe80::1]/graphql"));
+  // The port is part of what is dialed.
+  CHECK_EQ(why(kOn, "https://ck-va-2.prod.crowdedkingdoms.com:%34%34%33"), host);
+  // To itself as well: nothing the platform names is written this way.
+  CHECK_EQ(why("https://ck%2eprod.crowdedkingdoms.com", "https://ck%2eprod.crowdedkingdoms.com"), host);
+  // A percent sign after the host is a path's or a query's, and is nobody's business here.
+  CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com/graphql?next=%2Fx"));
+  CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com/a%20b"));
+}
+
+void testAMoveIsAskedAboutBothAddresses() {
+  const char* const two = "https://ck-va-2.prod.crowdedkingdoms.com";
+  // Nothing wrong with either, or no WebSocket address named: the move may be made.
+  CHECK(!whyNotMove(kOn, two, "wss://ck-va-2.prod.crowdedkingdoms.com"));
+  CHECK(!whyNotMove(kOn, two, ""));
+  // The requests' address is asked about first, and says which was refused.
+  const auto http = whyNotMove(kOn, "https://ck.evil.tld", "wss://ck.evil.tld");
+  CHECK(http.has_value());
+  CHECK(!http->webSocket);
+  CHECK_EQ(http->why, std::string("it is outside this client's estate"));
+  // A good address for requests does not carry a bad one for the socket.
+  const auto ws = whyNotMove(kOn, two, "wss://ck.evil.tld");
+  CHECK(ws.has_value());
+  CHECK(ws->webSocket);
+  CHECK_EQ(ws->why, std::string("it is outside this client's estate"));
+  CHECK(whyNotMove(kOn, two, "ws://ck-va-2.prod.crowdedkingdoms.com")->webSocket);
+  CHECK_EQ(whyNotMove(kOn, two, "wss://ck%2eevil.com")->why,
+           std::string("its host has a percent sign or a character outside ASCII"));
+}
+
 }  // namespace
 
 int main() {
+  testAHostIsNeverDecoded();
+  testAMoveIsAskedAboutBothAddresses();
   testNoSchemeDowngrade();
   testAnIpLiteralIsFollowedOnlyToItself();
   testLookAlikesStayRefused();

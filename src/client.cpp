@@ -846,22 +846,17 @@ bool CrowdyClient::moveEndpoints(const std::string& httpUrl, const std::string& 
   // ws.
   {
     const std::string current = gql_->endpoint();
-    const std::string* refused = &httpUrl;
-    std::optional<std::string> why = graphql::whyNotFollow(current, httpUrl);
-    if (!why && !wsUrl.empty()) {
-      refused = &wsUrl;
-      why = graphql::whyNotFollow(current, wsUrl);
-    }
-    if (why) {
+    if (const auto refused = graphql::whyNotMove(current, httpUrl, wsUrl)) {
       // Said once for each address refused, not at every answer that names it.
-      const std::string key = named(*refused) + " " + *why;
+      const std::string& address = refused->webSocket ? wsUrl : httpUrl;
+      const std::string key = named(address) + " " + refused->why;
       if (refusedAddress_ != key) {
         refusedAddress_ = key;
         core::defaultLogger().log(
             core::LogLevel::Warn,
             std::string("this client was told to use the ") +
-                (refused == &wsUrl ? "WebSocket address " : "address ") + named(*refused) +
-                " and did not follow it: " + *why + "; staying on " + named(current));
+                (refused->webSocket ? "WebSocket address " : "address ") + named(address) +
+                " and did not follow it: " + refused->why + "; staying on " + named(current));
       }
       return false;
     }
@@ -1144,13 +1139,35 @@ CrowdyClient::createCrowdyStudioModRunner(std::string appToken) {
   }
   // Weak, since the client owns its handler; and never `this`, which a move of
   // this CrowdyClient would leave dangling.
+  //
+  // The runner's GraphQL client is its own, so CrowdyClient::moveEndpoints cannot move it.
+  // It asks the same function that asks (graphql::whyNotMove), about the address for
+  // requests and about the socket's when the answer names one, and refuses the whole move
+  // when either fails: the answer is one server's word, and half of it is not followed
+  // while the other half is refused.
   gql->setWrongDatacenterHandler(
-      [weak = std::weak_ptr<graphql::GraphQLClient>(gql),
-       path = config_.graphqlEndpoint](const graphql::DatacenterMove& move) {
+      [weak = std::weak_ptr<graphql::GraphQLClient>(gql), path = config_.graphqlEndpoint,
+       said = std::make_shared<std::pair<std::mutex, std::string>>()](
+          const graphql::DatacenterMove& move) {
         auto client = weak.lock();
         if (!client || move.applicationApiUrl.empty()) return false;
-        // The one rule for a server-named address, as the client's own handler asks it.
-        if (!graphql::mayFollow(client->endpoint(), move.applicationApiUrl)) return false;
+        const std::string current = client->endpoint();
+        if (const auto refused =
+                graphql::whyNotMove(current, move.applicationApiUrl, move.applicationApiWsUrl)) {
+          const std::string& address =
+              refused->webSocket ? move.applicationApiWsUrl : move.applicationApiUrl;
+          const std::string key = named(address) + " " + refused->why;
+          std::lock_guard lock(said->first);
+          if (said->second != key) {
+            said->second = key;
+            core::defaultLogger().log(
+                core::LogLevel::Warn,
+                std::string("a Studio mod runner was told to use the ") +
+                    (refused->webSocket ? "WebSocket address " : "address ") + named(address) +
+                    " and did not follow it: " + refused->why + "; staying on " + named(current));
+          }
+          return false;
+        }
         return client->setEndpoint(resolveGraphqlEndpoint(move.applicationApiUrl, path));
       });
   return std::make_unique<studio::CrowdyStudioModRunner>(

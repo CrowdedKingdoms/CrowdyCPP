@@ -30,6 +30,14 @@
 /// 2. The IP rule: when either host is an IP literal, the two are the same host.
 /// 3. The scheme rule: a client on https or wss is not moved to http or ws, where its
 ///    token would travel in the clear.
+/// 4. The host rule: the address's host is written in plain ASCII with no percent sign.
+///    This file compares host strings and decodes nothing, and an HTTP stack may decode
+///    `%2e` to a dot or turn a name outside ASCII into another one before it connects.
+///    So such a host is refused and never decoded: what was compared is what is dialed.
+///
+/// A move names an address for requests and, sometimes, one for the socket. whyNotMove()
+/// asks whyNotFollow() about both, and every path that moves a client calls it, so that
+/// no path carries a copy of the rule of its own.
 ///
 /// The addresses a caller configures (ClientConfig's own URLs) and GraphQLClient::setEndpoint
 /// are the caller's word and are not asked about here. The answer of a caller's
@@ -176,6 +184,12 @@ inline bool isSameEstate(std::string_view current, std::string_view candidate) {
 /// - `candidate` carries userinfo, a backslash, a space or a control character: refused.
 ///   No address the platform names has one, and HTTP stacks disagree about which host
 ///   such a URL means; this SDK's transports are whatever an engine injects.
+/// - `candidate` has a percent sign or a byte outside ASCII in its host or port: refused,
+///   to itself as well. `ck%2eevil.com` has one label here and two once libcurl has decoded
+///   it, a percent-encoded label inside the estate is another name than the one compared,
+///   a name outside ASCII is dialed as whatever the HTTP stack converts it to, and an IPv6
+///   zone id (`[fe80::1%25eth0]`) names an interface of this machine. Nothing is decoded
+///   to find out: no address the platform names has any of them.
 /// - `candidate` is outside the estate of `current` (isSameEstate, which wants the same
 ///   host when either is an IP literal): refused.
 /// - `current` is https or wss and `candidate` is http or ws: refused. A client on http
@@ -199,6 +213,11 @@ inline std::optional<std::string> whyNotFollow(std::string_view current,
     const auto byte = static_cast<unsigned char>(c);
     if (byte <= 0x20 || byte == 0x7f || c == '\\') return "it has a character no address has";
   }
+  for (const char c : detail::urlAuthority(candidate)) {
+    if (c == '%' || static_cast<unsigned char>(c) >= 0x80) {
+      return "its host has a percent sign or a character outside ASCII";
+    }
+  }
   if (!isSameEstate(current, candidate)) {
     return detail::isIpLiteral(*estateHostname(current)) ||
                    detail::isIpLiteral(*estateHostname(candidate))
@@ -213,6 +232,27 @@ inline std::optional<std::string> whyNotFollow(std::string_view current,
 /// found nothing.
 inline bool mayFollow(std::string_view current, std::string_view candidate) {
   return !whyNotFollow(current, candidate).has_value();
+}
+
+/// Which address of a move was refused, and why (whyNotFollow's phrase).
+struct RefusedMove {
+  bool webSocket = false;  ///< the socket's address; false, the requests'
+  std::string why;
+};
+
+/// Why a client on `current` may not make a server-named move, or nullopt when it may
+/// (0.96.0). A move names an address for requests (`httpUrl`) and, when `wsUrl` is not
+/// empty, one for the socket; the bearer goes to both, so both are asked about, and the
+/// whole move is refused when either fails. Every path that moves a client on a server's
+/// word calls this one function: CrowdyClient's moves, and the Studio mod runner's own
+/// WRONG_DATACENTER handler, which moves a GraphQL client of its own.
+inline std::optional<RefusedMove> whyNotMove(std::string_view current, std::string_view httpUrl,
+                                             std::string_view wsUrl) {
+  if (auto why = whyNotFollow(current, httpUrl)) return RefusedMove{false, std::move(*why)};
+  if (!wsUrl.empty()) {
+    if (auto why = whyNotFollow(current, wsUrl)) return RefusedMove{true, std::move(*why)};
+  }
+  return std::nullopt;
 }
 
 }  // namespace crowdy::graphql

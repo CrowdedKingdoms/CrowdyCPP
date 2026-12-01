@@ -88,6 +88,11 @@ struct ClientConfig {
   ///
   /// Must not throw: returning an empty result leaves the client where it is,
   /// on its normal retry.
+  ///
+  /// Its answer is your word and is followed as given (0.96.0): the rule that
+  /// bounds an address a server names (graphql::whyNotFollow) is not asked of
+  /// it, as it is not asked of this configuration. Until 0.96.0 the answer was
+  /// held to the estate the client was on.
   graphql::RediscoverFn rediscover;
   /// Consecutive failures before re-discovery runs. A single blip is what
   /// reconnect backoff is for; moving on the first one would relocate clients

@@ -52,6 +52,20 @@ int main() {
       "ck-va-2.prod.example.test") {
     return 1;
   }
+  // The one rule for an address a server names, and the rule for "no answer".
+  if (!crowdy::graphql::mayFollow("https://ck.prod.example.test", "https://ck-va.prod.example.test")) return 1;
+  if (crowdy::graphql::mayFollow("https://ck.prod.example.test", "http://ck-va.prod.example.test")) return 1;
+  if (crowdy::graphql::mayFollow("https://1.2.3.4", "https://5.6.3.4")) return 1;
+  if (!crowdy::graphql::whyNotFollow("https://ck.prod.example.test", "https://evil.test")) return 1;
+  crowdy::graphql::GraphQLOutcome gateway;
+  gateway.status = crowdy::Errc::Rejected;
+  gateway.kind = crowdy::graphql::GraphQLErrorKind::Http;
+  gateway.httpStatus = 503;
+  if (!crowdy::graphql::gotNoAnswer(gateway)) return 1;
+  crowdy::graphql::RequestOptions options;
+  options.endpoint = "https://ck-va.prod.example.test/graphql";
+  if (crowdy::domains::kAppTokenRefreshResendWaitsMs.size() != 2) return 1;
+
   crowdy::ClientConfig requestOnly;
   requestOnly.appId = "107209219611648";
   const crowdy::RediscoverResult none;

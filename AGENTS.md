@@ -810,7 +810,7 @@ again. Three asks came from that server's team (cks-minecraft-mod MC-31, MC-42, 
 
 **An answered refusal is never asked again by the SDK (MC-31).**
 `ClientSessionProvider::assignServerOrSayWhy` re-discovers and retries once only when
-`serverWithLeastClients` got no answer (`GraphQLErrorKind::Network` or `Timeout`). Anything
+`serverWithLeastClients` got no answer (`graphql::gotNoAnswer`, below). Anything
 the API answered goes back as it is, so the caller waits `retryAfterMs` (`connectRetryWaitMs`).
 Do not add a retry, a re-discovery or any other request on an answered refusal, here or in a
 new call that can be refused `PLATFORM_BUSY`: the measured cost was a second assignment 174
@@ -820,11 +820,18 @@ is followed, inside `GraphQLClient`, once.
 **The request path's count (MC-42)** is `GraphQLClient::noteReach`, under `endpointMutex_`
 with the endpoint it is about:
 
-- Unreachable is `GraphQLErrorKind::Network` or `Timeout` (for `getOutcome` / `getAsync`, a
-  transport failure other than `Cancelled` or `ResponseTooLarge`). Every answer resets the
-  count, whatever its status. `Cancelled` neither counts nor resets. An outcome for an
-  endpoint the client has left is ignored, and `setEndpoint()` resets. A new failure kind
-  must be placed in `reachOf` on purpose.
+- Unreachable is `graphql::gotNoAnswer(outcome)`, one rule with CrowdyJS's `gotNoAnswer` and
+  CrowdyPy's `got_no_answer` (change the three together): `Network`, `Timeout`, `Protocol`
+  other than `ResponseTooLarge` (a body that is not GraphQL), and `Http` 502, 503 or 504,
+  which is a gateway's answer when the API behind it is not there (`Http` means the body
+  carried no GraphQL errors). A refusal is an answer whatever status it came with: the API's
+  busy answer is a 503 with `PLATFORM_BUSY`, kind `GraphQL`, and it resets the count. The
+  same rule decides an assignment's one re-discovery and a refresh's resend. For
+  `getOutcome` / `getAsync` it is still a transport failure other than `Cancelled` or
+  `ResponseTooLarge`: a REST route's own 502 can be the API's answer. `Cancelled` neither
+  counts nor resets. An outcome for an endpoint the client has left is ignored (a request
+  that named its own, `RequestOptions::endpoint`, included), and `setEndpoint()` resets. A
+  new failure kind must be placed in `gotNoAnswer` on purpose.
 - The handler runs outside the lock, once, on the thread that delivered the outcome, before
   the caller's callback. `unreachableHandlerRunning_` keeps failures that arrive meanwhile
   from counting, which is what makes "sixteen threads fail together" one re-discovery. The
@@ -848,13 +855,84 @@ live connection. `gameClientConfig()` sets it from the token. `bootstrapRediscov
 and `wss` URLs are one address. The request path's handler reports the endpoint it could not
 reach. An answer that names a remembered address, or the address in use when the caller says
 it does not answer (the two-argument `rediscoverEndpoint`), moves the client to
-`config_.discoveryUrl` through `moveToDatacenter`, so the same-estate rule holds. The default
+`config_.discoveryUrl` through `moveToDatacenter`, so the rule for a server-named address
+holds. The default
 probe's answer forgets the shared origin's own entry, because it has just answered; a
 caller's `rediscover` callback proves nothing about it. `bool rediscoverEndpoint(appId)`
 keeps "an answer naming the address in use is no move" for its callers (the subscription
 socket's count, `SERVER_DRAINING`, a failed assignment) and shares the memory. There is no
 way back from the shared origin except the next move, and the client cannot control the
 clock the memory uses: `rediscover_test` tests the five minutes on the class.
+
+**One rule for an address a server names: `graphql::whyNotFollow(current, candidate)`**
+(`crowdy/graphql/estate.hpp`; `mayFollow` is its yes or no; CrowdyJS's `whyNotFollow` in
+`src/estate.ts`, phrase for phrase). The security reviews of CrowdyJS and CrowdyPy, made
+when their clients began to send a player's bearer to an address a server answer names,
+found two gaps in the same-estate rule and one path with no check. This SDK was checked
+against the same list on 2026-12-01:
+
+- What the rule refuses: an address that is not an absolute `http`, `https`, `ws` or `wss`
+  URL; one outside the estate (`isSameEstate`, the last two labels); any other host when
+  either host is an IP literal (`detail::isIpLiteral`: bracketed, or a numeric last label,
+  so `127.1`, `2130706433` and `0x7f.0.0.1` count); a host with an empty label (a trailing
+  dot: two such names would both reduce to `com.`); `http` or `ws` when the endpoint in
+  use is `https` or `wss`; and userinfo, a backslash, a space or a control character, which
+  CrowdyJS leaves to `new URL()` and this SDK refuses outright, because the HTTP stack is
+  whatever an engine injects and stacks disagree about which host such a URL means.
+  `http` to `http` stays allowed: local development.
+- **Every path asks it in one place, `CrowdyClient::moveEndpoints(..., serverNamed=true)`,**
+  for the API address and for the WebSocket address when the answer names one, and refuses
+  the whole move when either fails: a `WRONG_DATACENTER` answer (the handler calls
+  `moveToDatacenter`), the default re-discovery's answer, the fall back to the shared
+  origin, a draining event (which re-discovers), and a refresh's address
+  (`followRefreshAddress`). `createCrowdyStudioModRunner(appToken)`'s own handler calls
+  `mayFollow`. A new path that moves a client on a server's word goes through
+  `moveEndpoints` with `serverNamed` true, or calls `whyNotFollow` itself.
+- **What was there before:** `moveToDatacenter()` checked the API address with
+  `isSameEstate`, so `WRONG_DATACENTER` and re-discovery were bounded to the estate. It had
+  the IP-literal gap and no scheme rule, and it never looked at the WebSocket address: a
+  server answer could name an API address on the estate and a socket address anywhere.
+- **The caller's own re-discovery callback is the caller's word and is not bounded**
+  (`ClientConfig::rediscover`; `serverNamed` is false for its answer), as the configuration
+  it sits in is not. CrowdyJS and CrowdyPy do the same. Until 0.96.0 this SDK held it to
+  the estate. `GraphQLClient::setEndpoint` and a bare client's handlers are the caller's
+  too. Not covered, and worth knowing: the addresses a sign-in answer names are used as
+  given to build a client (`gameClientConfig`), and the re-discovery probe goes to
+  `discoveryUrl` as configured.
+- A refusal is logged once for each address (`refusedAddress_`), and every log line this
+  pass added names an address by host and port (`named()`), never the URL: a server-named
+  URL can carry userinfo or a query.
+- `estate_test` holds the rule case by case (the look-alikes `evil-crowdedkingdoms.com`,
+  `crowdedkingdoms.com.evil.tld`, userinfo, a trailing dot, upper case).
+  `server_named_address_test` holds each path, and its proof of a refusal is that the
+  transport was sent nothing for the address.
+
+**No HTTP redirect is followed.** The curl transport followed up to five, to any `http` or
+`https` host (from `https`, to `https`), for every request. Each carries the bearer and,
+for a sign-in, a password in the body: a 307 or 308 re-sends the body on every libcurl, and
+the `Authorization` header went to another host before 7.58.0 (CVE-2018-1000007) and to
+another port or scheme of the same host before 7.83.0 (CVE-2022-27776). The re-discovery
+probe carries the bearer to the shared origin through this transport. `CURLOPT_FOLLOWLOCATION`
+is 0 now and a 3xx is the response (`http_curl_reuse_test`: the second server is sent
+nothing). The WebSocket transport never set it. `IHttpTransport`'s contract says an
+injected transport must not follow redirects; nothing can check that.
+
+**A refresh that got no answer is sent again** (cks-minecraft-mod MC-38's SDK half; it did
+not exist here before this pass). `PortalAPI::refreshBlocking` and `refreshAsyncFrom`:
+`gotNoAnswer`, the token still held (`auth_->token() == held`), the endpoint of the first
+send (`RequestOptions::endpoint`, read once), `kAppTokenRefreshResendWaitsMs` (500 and
+2,000, CrowdyJS's values), and the last failure reported as `request()` would
+(`graphql::throwOutcome`). It rests on Application API v2.95.0 answering the same new token
+to a refresh sent again with the old one within a minute; every other mutation is still
+sent once, and a new resend needs the server to make it safe first. The blocking form waits
+on the calling thread (`setResendWait` for a caller's scheduler and for tests, as
+`GameSessionOptions::sleep`), which on the realtime connection's refresh is its network
+thread, for 2.5 seconds at most. The async form waits on the Dispatcher with a task that
+posts itself again until the time has come (one look per `drain()`, no thread; `drain()`
+defers what is posted during it), and without a Dispatcher it does not wait at all. Three
+lost sends are three unanswered requests, so the request path re-discovers after the third
+while the refresh still reports its failure. `refresh_resend_test` takes about four seconds
+because its async cases wait in real time.
 
 **Callbacks that outlive a move of the client go through `self_`,** never `this`.
 `installSelfHandlers()` rebinds what lives in `gql_`, `rediscover_` and `subscriptions_`.
@@ -986,7 +1064,9 @@ CrowdyJS does. The pin did not move.
   0.41.0 carry none of it, and whatever they add should agree with this SDK on three
   points: every answered refusal of an assignment is returned, whatever its code; an answer
   naming an address that failed is not followed; and a refresh answer's address moves the
-  requests and leaves a working socket; nobody has run this against a tier with an instance
+  requests and leaves a working socket (CrowdyJS moves nothing on a refresh while its
+  realtime connection is live, because its requests and its socket must share an instance;
+  a native client has no such tie); nobody has run this against a tier with an instance
   removed or draining, or against Application API v2.95.1 (the proof is the fake transports
   and the loopback server, one timing run and the idle measurement against dev).
 

@@ -31,7 +31,7 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
-**v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A client also uses the address its token refresh answers (Application API v2.95.1): when a refresh names another address than the one in use, the client's requests go there from the next request on, and an open subscription socket stays where it is. A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
+**v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A client also uses the address its token refresh answers (Application API v2.95.1): when a refresh names another address than the one in use, the client's requests go there from the next request on, and an open subscription socket stays where it is. Every move on a server's word is held to one rule (`graphql::whyNotFollow`): the same estate, an IP address only to itself, and never from `https` to `http`. The HTTP transport follows no redirect, and a token refresh that gets no answer is sent again twice at most. A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
 
 **v0.95.1: the libcurl WebSocket transport builds on Windows.** MSVC compiles it, and CMake keeps it when the configure-time `ws`/`wss` probe cannot start (vcpkg's debug `libcurl-d.dll` is not on `PATH`). Your code needs no change. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`. See [MIGRATION.md](MIGRATION.md).
 
@@ -578,7 +578,9 @@ it resolved and its TLS sessions, and drops them when a call does not reach
 its address. A kept connection is used again for 30 seconds after its last
 call (libcurl 7.65.0 and later); after that the next call opens a new one,
 so the transport does not send on a connection the server is about to close
-for its age. A transport is one pool and one cookie jar: clients that share a
+for its age. It follows no HTTP redirect: a request carries the player's
+token, and a 3xx is returned as the response it is. A transport you inject
+must not follow redirects either. A transport is one pool and one cookie jar: clients that share a
 transport through `ClientConfig::transport` share both. The
 optional default WebSocket backend requires libcurl 8.13+ because older
 releases do not provide the fragmented-message semantics it needs. CMake
@@ -1605,6 +1607,17 @@ platform's
    is draining, and the realtime connection keeps its server. A client that
    only makes requests therefore leaves an instance with its refresh, before
    the instance is removed.
+6. An address a server names is followed only when one rule allows it
+   (0.96.0, `graphql::whyNotFollow`): it is on the estate the client is on,
+   an IP address is followed only to itself, and a client on `https` or `wss`
+   is never moved to `http` or `ws`. A `WRONG_DATACENTER` answer, a
+   re-discovery, the fall back to the shared origin, and a refresh's address
+   all ask it, for the API address and the WebSocket address. Your own
+   `ClientConfig::rediscover` callback is your word and is followed as given.
+7. A token refresh that gets no answer is sent again (0.96.0, Application
+   API v2.95.0): twice at most, 0.5 and then 2 seconds later, with the token
+   still held, to the endpoint of the first send. A refusal is an answer and
+   is sent once.
 
 Persisting them keeps the same split. `FileTokenStore::sessionPath(dir, origin)`
 names the session file, `FileTokenStore::appPath(dir, appId)` the gameplay one:

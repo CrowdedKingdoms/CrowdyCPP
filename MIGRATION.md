@@ -2,8 +2,9 @@
 
 ## 0.96.0 A client whose requests get no answer finds another address, and connections are kept
 
-Pinned to CrowdyJS 18.41.0, the same as 0.95.1, and it needs no newer platform release. CrowdyJS 18.41.0 and
-CrowdyPy 0.41.0 do not carry these changes. Your code needs a change in three cases:
+Pinned to CrowdyJS 18.41.0, the same as 0.95.1, and it needs no newer platform release. The rule for a token
+refresh's address is meant for Application API v2.95.1 and later, and is harmless with an earlier one. CrowdyJS
+18.41.0 and CrowdyPy 0.41.0 do not carry these changes. Your code needs a change in three cases:
 
 - It builds a client that only makes requests (no subscription, no realtime connection) for an app, and that
   client should recover when its API instance goes away. Set `ClientConfig::appId` and `ClientConfig::discoveryUrl`
@@ -63,20 +64,22 @@ What changed:
   answer that names the address in use is no move. Both share the remembered addresses.
 - **The curl transport keeps its connections (MC-44).** Every call used to create a libcurl handle and free it,
   so every call resolved the name, opened a TCP connection, and made a TLS handshake. The transport now keeps
-  up to 8 idle handles, each with its connections, its DNS cache (libcurl keeps a name for 60 seconds), and its
-  TLS sessions. Measured once from our build machine against the dev tier on December 1, 2026, six
-  `{ __typename }` requests in a row over one transport: 43 to 50 ms each before, and 48 ms for the first and
-  15 to 16 ms for each of the other five now. The pool belongs to one transport. Clients that share a transport
-  (`ClientConfig::transport`) share its connections and its cookie jar, and clients that each use the default
-  each keep their own. Timeouts, cancellation, the response limit, headers, cookies, and the protocol limits
+  up to 8 idle handles, each with its connections (used again for 30 seconds after their last call), its DNS
+  cache (libcurl keeps a name for 60 seconds), and its TLS sessions. A call on a kept connection skips the DNS
+  lookup, the TCP connection, and the TLS handshake. The pool belongs to one transport. Clients that share a
+  transport (`ClientConfig::transport`) share its connections and its cookie jar, and clients that each use the
+  default each keep their own. Timeouts, cancellation, the response limit, headers, cookies, and the protocol limits
   are unchanged.
-- **What the kept connections change.** A call that does not reach its address (the name does not resolve,
-  nothing accepts the connection, the TLS handshake fails, or the time runs out before the connection is made)
-  frees the handle it used and every idle one, so the next call resolves and connects from nothing. When a
+- **What the kept connections change.** A kept connection that has been idle for 30 seconds is not used again:
+  the next call opens a new one and the transport closes the old one. A server closes a connection that has
+  been idle for long enough, and 30 seconds keeps the transport from sending on one at that moment. A call
+  that does not reach its address (the name does not resolve, nothing accepts the connection, the TLS
+  handshake fails, or the time runs out before the connection is made) frees the handle it used and every idle
+  one, so the next call resolves and connects from nothing. When a
   server closes a kept connection after it read a request and before it sent any of an answer, libcurl sends
-  that request once more on a new connection. In the usual case the server closed an idle connection and never
-  saw the request, so the resend is the only copy it receives. A server that dies between applying a mutation
-  and answering it can now receive that mutation twice.
+  that request once more on a new connection. With the 30-second limit that is left to a server that stops
+  while it holds a request: one that dies between applying a mutation and answering it can receive that
+  mutation twice.
 - **The re-discovery probe waits 10 seconds at most**, or the client's own timeout when that is shorter. It now
   runs on the thread of a request that has just failed, before that request's result is returned or delivered.
 - **A moved `CrowdyClient` keeps working with its connection.** The realtime connection's re-discovery callback
@@ -86,11 +89,34 @@ What changed:
   handler receives an `UnreachableEndpoint` (the endpoint, the count, and the transport's message) and runs
   outside the client's locks, once for requests that fail together. A probe made from it must use another
   `GraphQLClient`, because this one's endpoint is the address that does not answer.
-- **Not changed, and worth knowing.** The client does not adopt the `applicationApiUrl` of a
-  `refreshAppToken` answer. `portal().refresh()`, `refreshGameplayToken()`, and the connection's own refresh
-  install the new token and stay on the endpoint in use. If a refresh answer names another instance, move the
-  client yourself with `moveToDatacenter(token.applicationApiUrl.valueOrEmpty(),
-  token.applicationApiWsUrl.valueOrEmpty())`.
+- **A client uses the address its token refresh answers.** From Application API v2.95.1, an instance answers
+  `refreshAppToken` with its own address while it stays in service, and with another instance's address when it
+  is about to be removed. So the answer's `applicationApiUrl` differs from the address in use in two cases: the
+  instance is leaving, or the client called through the shared origin. Until now the client installed the new
+  token and stayed where it was, so a client that only makes requests kept refreshing on an instance that was
+  about to be removed. Now, once a refresh has installed its token, the client's requests go to the answered
+  address from the next request on. Every refresh does this: `portal().refresh()` and `refreshAsync()`,
+  `refreshGameplayToken()` and `refreshGameplayTokenAsync()`, and the realtime connection's own refresh.
+  The deprecated `gameApiUrl` is read when `applicationApiUrl` is empty.
+- **What a refresh's address does not move.** A subscription socket that is open stays open on the address it
+  has. The next socket to open, which is a first subscribe or a reconnect after a failure, dials the answer's
+  `applicationApiWsUrl`, or the address derived from `applicationApiUrl` when that field is empty.
+  `watchRealtimeControl()` still moves an open socket when its instance says it is draining. The realtime
+  connection keeps its server and a hub connection is untouched, because neither uses the API instance's
+  address. The HTTP transport's kept connections to the address left are not closed at the move, because
+  another client may share the transport. The transport stops using them once they have been idle for 30
+  seconds, as it does with every kept connection.
+- **When a refresh's address is not used.** The client stays where it is when the answer names no address, the
+  address in use, an address outside the client's estate, or an address the client could not reach in the last
+  5 minutes. It logs the last two once for each address.
+- **With an Application API before v2.95.1** a refresh answer names an instance chosen anew, which is another
+  instance most of the time. The client then moves its requests to another instance in service at each
+  refresh. Every request still reaches an instance that serves it. Each move opens a new connection.
+- **For code of your own.** `CrowdyClient::followRefreshAddress(token)` applies the same rule to an answer you
+  obtained by a path of your own, and returns whether the requests moved.
+  `PortalAPI::setRefreshedHandler(handler)` is called with a refresh's answer once its token is installed, for
+  a `PortalAPI` you built over a bare `GraphQLClient`. `GraphQLSubscriptionClient::setNextEndpoint(url)` sets
+  where the next socket dials and leaves an open one alone.
 - **CrowdyPy** binds the replication `Connection`, `WorldSession`, and their wrapper seams. None of them
   changed, so re-vendoring at this release changes nothing it binds.
 

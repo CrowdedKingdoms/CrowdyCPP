@@ -865,13 +865,53 @@ captured `this` and a reassignment after a move called into the moved-from clien
 as the subscription timer and the replication thread could. `config()` is still read without
 it.
 
-**Not changed: a `refreshAppToken` answer's `applicationApiUrl` is not adopted.**
-`PortalAPI::refresh` installs the token and nothing else; `ClientSessionProvider::refreshToken`
-reads `authorizedServer` and the token; `installGameplayRefresh` installs the token. Neither a
-request-only client nor one with a realtime connection moves on it. If the platform starts
-answering a draining instance's refresh with another instance's address and counts on the SDK
-to follow, that is a change to make here (and in CrowdyJS and CrowdyPy, which do not adopt
-it either).
+**A client uses the address its token refresh answers** (`CrowdyClient::followRefreshAddress`).
+What a client can see, which is all this repo says of it: from Application API v2.95.1 a
+refresh is answered with the address of the instance that answered it while that instance
+stays in service, and with another instance's when it is about to be removed. So a refresh answer differs from the address in use in two cases:
+the instance is leaving, or the client called through the shared origin. Before v2.95.1 a
+refresh answer named an instance chosen anew, another one most of the time, so against an
+older API the client moves to another in-service instance at each refresh, which is harmless;
+there is no version check. Until
+0.96.0 no path read the answer's address (the first report of this pass found that), and a
+request-only client stayed on a leaving instance until its name was gone.
+
+- **Every refresh that installs a token follows the address, once, right after the install.**
+  `PortalAPI::refresh` / `refreshAsync` tell `PortalAPI::setRefreshedHandler`'s handler
+  (`ClientSessionProvider::refreshToken` goes through `portal_.refresh`, so the connection's
+  own refresh is covered there). `install=false` tells nobody: `installGameplayRefresh`
+  follows the address when it installs, before the reconnect, so the reconnect's assignment
+  is the first request at the new address. A new refresh path must do one or the other.
+- **The handler lives in a slot of its own** (`PortalAPI::Refreshed`, a `shared_ptr`):
+  `refreshAsync`'s completion can outlive the `PortalAPI`, and reads the handler set at that
+  time. `CrowdyClient` sets it in `installSelfHandlers()` through `self_`, as the gameplay
+  refresh's async callback reaches the client through `self_`.
+- **It is a narrower move than `moveToDatacenter()`** (`moveEndpoints(..., everything=false)`):
+  the request endpoint and `config_.httpUrl` move now; the subscription client gets
+  `setNextEndpoint` (a live socket stays, the next dial goes to the new address); the
+  realtime connection is NOT asked to reassign (the refresh put the new token on the server
+  it is on, and an API instance's address is not the realtime server's); a hub connection
+  dials a gateway and is not touched. Do not make a refresh tear down a socket that works.
+- **A socket left behind follows at the next real move.** After a refresh moved the requests,
+  a draining event's re-discovery can name the address they are already on.
+  `moveEndpoints(everything=true)` then still calls `subscriptions_->setEndpoint`, which
+  reconnects a live socket that was dialed elsewhere (`dialedEndpoint_`) even though the
+  endpoint is "already current". Without both halves `moveToDatacenter()` answers "already
+  there" and the socket sits on a draining instance until it stops.
+  `graphql_subscription_test` holds this.
+- **The answer is trusted over the remembered addresses, with one exception.** The rules of
+  `rediscoverFrom` (avoid what is remembered, fall back to the shared origin) do not apply.
+  An answer that names an address this client could not reach in the last five minutes
+  (`UnreachableAddresses`) is not followed: the client is on an address that has just
+  answered. That, and an address outside the estate, are logged once for each address
+  (`refusedRefreshAddress_`). The address in use, or no address, changes nothing and logs
+  nothing.
+- **A refresh is the way back from the shared origin.** After a fall back to it, the next
+  refresh goes through the shared origin and the instance that answers names itself.
+- **Kept connections to the address left are not closed at the move.** The transport can be
+  shared by clients still using that address, so they age out there (the idle limit below).
+- The compared thing is the address (`addressKey`), so `https://host`, `https://host/graphql`
+  and `https://HOST:443` are the address in use and move nothing.
 
 **Left as it was, and seen while testing:** a move asks the active connection for a
 reassignment (`requestReassignment`), and that includes the move made by a failed
@@ -896,11 +936,34 @@ assignment's own requests with `connectTimeoutMs = 0` for that reason.
   before any byte of an answer. `http_curl_reuse_test` pins that: a server that dies between
   applying a mutation and answering can receive it twice. Say so wherever kept connections
   are described.
+- **A kept connection is used for 30 seconds after its last call** (`kMaxIdleConnectionSeconds`,
+  `CURLOPT_MAXAGE_CONN`, libcurl 7.65.0 and later; libcurl's default is 118). The common case
+  of the re-send above is a connection the server closed for its age, so the transport stops
+  using one before that. Measured on dev on 2026-12-01 (20:07 to 20:20 UTC, read-only, 20
+  requests, one easy handle, libcurl 8.5.0 over HTTP/2, `CURLOPT_MAXAGE_CONN` raised to 900
+  so libcurl did not close first, `CURLINFO_NUM_CONNECTS` of the call after the idle time):
+  the shared origin reused the connection after 5, 15, 30, 35, 40, 45, 50 and 55 seconds idle
+  and had closed it after 60, 120 and 300; one instance's own address reused it after 5, 15,
+  30, 60 and 120 and had closed it after 300. So the shared origin closes between 55 and 60
+  seconds and an instance between 120 and 300, and 30 is half of the shorter. Test and prod
+  were not measured. libcurl closes an over-age connection at the next call on that handle,
+  so a handle that is never used again keeps its socket until the transport is destroyed or
+  a call fails to reach its address; the handles themselves are kept for their DNS cache and
+  TLS sessions. No test waits 30 seconds. It was checked by hand on 2026-12-01 against a
+  loopback HTTP/1.1 server that counts the connections it accepts: three calls through one
+  transport, 20 and then 33 seconds apart, arrived on two connections (reused after 20,
+  re-made after 33). These figures stay out of README and MIGRATION, which say the
+  behaviour only.
 - The file includes `curl/curl.h`, which includes `windows.h` on MSVC: no `std::min` or
   `std::max` in it.
 - `http_curl_reuse_test` (POSIX) proves reuse by the server's own count of accepted
   connections, and brings calls together with `holdUntilTogether` instead of sleeping. A
   new case counts connections; it never times a call.
+- One timing run over TLS, from the build machine against dev's shared origin on 2026-12-01,
+  six `{ __typename }` requests in a row through one transport: 43 to 50 ms each with the
+  transport of 0.95, and 48 ms for the first and 15 to 16 ms for each of the other five
+  with the pool. It is the only evidence of reuse over TLS, and it is kept here, out of
+  README and MIGRATION.
 
 **Parity.** CrowdyJS 18.41.0 has the request-path gap (its `GraphQLClient` throws and asks
 nobody; `SubscriptionManager` alone re-discovers) and no SDK path of its own that asks for a
@@ -919,12 +982,13 @@ CrowdyJS does. The pin did not move.
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.96`),
   a CODEOWNERS path, as every minor bump does.
 - Left: cks-docs has nothing on `ClientConfig::appId`, the request path's re-discovery, the
-  fall back to the shared origin or the kept connections; CrowdyJS 18.41.0 and CrowdyPy
-  0.41.0 carry neither change, and whatever they add should agree with this SDK on two
-  points: any answered refusal of an assignment is returned (not `PLATFORM_BUSY` alone), and
-  an answer naming an address that failed is not followed; whether a refresh answer's
-  `applicationApiUrl` should be adopted is not decided; nobody has run this against a tier with an instance removed (the proof is the
-  fake transports and the loopback server, and one timing run against dev's shared origin).
+  fall back to the shared origin, the address a refresh answers or the kept connections; CrowdyJS 18.41.0 and CrowdyPy
+  0.41.0 carry none of it, and whatever they add should agree with this SDK on three
+  points: every answered refusal of an assignment is returned, whatever its code; an answer
+  naming an address that failed is not followed; and a refresh answer's address moves the
+  requests and leaves a working socket; nobody has run this against a tier with an instance
+  removed or draining, or against Application API v2.95.1 (the proof is the fake transports
+  and the loopback server, one timing run and the idle measurement against dev).
 
 ## libcurl WebSockets on Windows (0.95.1)
 

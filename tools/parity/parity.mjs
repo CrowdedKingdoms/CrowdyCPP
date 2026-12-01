@@ -1897,6 +1897,31 @@ const NATIVE_FIRST_SURFACES = {
     note:
       'a client whose requests get no answer re-discovers without a subscription or a realtime connection (0.96.0): GraphQLClient::setUnreachableHandler counts requests in a row that did not reach the endpoint (ClientConfig::rediscoverAfterFailures, 3), ClientConfig::appId names the app for a client with no connection, and CrowdyClient::rediscoverEndpoint(appId, unreachable) returns a RediscoverResult and falls back to the shared origin (discoveryUrl) when the answer names an address the client could not reach (graphql::UnreachableAddresses: 8 addresses, 5 minutes each). CrowdyJS 18.41.0 re-discovers from its subscription socket alone (failed connects, a draining event, an unavailable relay) and CrowdyPy 0.41.0 from a failed realtime assignment alone',
   },
+  // 0.96.0: a token refresh's address. CrowdyJS 18.41.0's PortalAPI.refresh (src/domains/portal.ts)
+  // stores the token and returns the answer; nothing moves an endpoint from it. When
+  // portal.ts moves one, or names a handler for the refreshed answer, this goes stale.
+  'refresh-answer-address': {
+    native: [
+      {
+        path: 'include/crowdy/client.hpp',
+        markers: ['bool followRefreshAddress(const domains::AppTokenResponse& token);'],
+      },
+      {
+        path: 'include/crowdy/domains/portal.hpp',
+        markers: ['void setRefreshedHandler(RefreshedHandler handler)'],
+      },
+      {
+        path: 'include/crowdy/graphql/subscription_client.hpp',
+        markers: ['bool setNextEndpoint(std::string_view endpoint);'],
+      },
+    ],
+    crowdyjs: {
+      path: 'src/domains/portal.ts',
+      absent: ['setEndpoint', 'onRefreshed', 'followRefresh', 'refreshAddress', 'RefreshAddress'],
+    },
+    note:
+      'a client uses the address its token refresh answers (0.96.0, meant for Application API v2.95.1): after a refresh installs its token, requests go to the answer\'s applicationApiUrl when it names another address than the one in use (CrowdyClient::followRefreshAddress, told by PortalAPI::setRefreshedHandler), an open subscription socket stays and the next one dials applicationApiWsUrl (GraphQLSubscriptionClient::setNextEndpoint), and the realtime connection keeps its server. CrowdyJS 18.41.0 stores the token and stays on its endpoint',
+  },
 };
 
 if (!existsSync(join(crowdyjsPath, 'schema.gql'))) {

@@ -31,7 +31,7 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
-**v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
+**v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A client also uses the address its token refresh answers (Application API v2.95.1): when a refresh names another address than the one in use, the client's requests go there from the next request on, and an open subscription socket stays where it is. A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
 
 **v0.95.1: the libcurl WebSocket transport builds on Windows.** MSVC compiles it, and CMake keeps it when the configure-time `ws`/`wss` probe cannot start (vcpkg's debug `libcurl-d.dll` is not on `PATH`). Your code needs no change. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`. See [MIGRATION.md](MIGRATION.md).
 
@@ -575,7 +575,10 @@ The wire and replication layers depend only on BSD/Winsock sockets and the
 The default HTTP transport works with older supported libcurl releases. Since
 0.96.0 it keeps up to 8 idle connections between calls, each with the names
 it resolved and its TLS sessions, and drops them when a call does not reach
-its address. A transport is one pool and one cookie jar: clients that share a
+its address. A kept connection is used again for 30 seconds after its last
+call (libcurl 7.65.0 and later); after that the next call opens a new one,
+so the transport does not send on a connection the server is about to close
+for its age. A transport is one pool and one cookie jar: clients that share a
 transport through `ClientConfig::transport` share both. The
 optional default WebSocket backend requires libcurl 8.13+ because older
 releases do not provide the fragmented-message semantics it needs. CMake
@@ -1593,6 +1596,15 @@ platform's
    names an address the client just failed to reach, the client uses the
    shared origin itself. `rediscoverEndpoint(appId, unreachable)` does the
    same on your word and returns a `RediscoverResult`.
+5. A game client uses the address its token refresh answers (0.96.0). From
+   Application API v2.95.1 an instance answers `refreshAppToken` with its own
+   address while it stays in service, and with another instance's address
+   when it is about to be removed. When the answer names another address than
+   the one in use, the client's requests go there from the next request on.
+   An open subscription socket stays where it is until its instance says it
+   is draining, and the realtime connection keeps its server. A client that
+   only makes requests therefore leaves an instance with its refresh, before
+   the instance is removed.
 
 Persisting them keeps the same split. `FileTokenStore::sessionPath(dir, origin)`
 names the session file, `FileTokenStore::appPath(dir, appId)` the gameplay one:

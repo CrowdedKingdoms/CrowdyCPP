@@ -932,7 +932,10 @@ posts itself again until the time has come (one look per `drain()`, no thread; `
 defers what is posted during it), and without a Dispatcher it does not wait at all. Three
 lost sends are three unanswered requests, so the request path re-discovers after the third
 while the refresh still reports its failure. `refresh_resend_test` takes about four seconds
-because its async cases wait in real time.
+because its async cases wait in real time. `RefreshAttempt` holds the GraphQL client weakly:
+a transport keeps the completion of a request in flight, the completion keeps the attempt,
+and the client keeps the transport, so a strong pointer was a cycle that LeakSanitizer
+found in `async_lifetime_test`. State that an async completion keeps must not own the client.
 
 **Callbacks that outlive a move of the client go through `self_`,** never `this`.
 `installSelfHandlers()` rebinds what lives in `gql_`, `rediscover_` and `subscriptions_`.

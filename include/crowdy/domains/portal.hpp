@@ -732,8 +732,10 @@ class PortalAPI : public DomainBase {
 
   /// One async refresh across its sends. Everything a later send needs is held here and
   /// not in the PortalAPI, which may be gone by then (its AsyncScope then stops the rest).
+  /// The GraphQL client is held weakly: a transport keeps the completion of a request that
+  /// is in flight, the completion keeps this, and the client keeps the transport.
   struct RefreshAttempt {
-    std::shared_ptr<graphql::GraphQLClient> gql;
+    std::weak_ptr<graphql::GraphQLClient> gql;
     std::shared_ptr<graphql::AuthState> auth;
     std::shared_ptr<Refreshed> refreshed;
     std::shared_ptr<graphql::AsyncScope> scope;
@@ -766,12 +768,14 @@ class PortalAPI : public DomainBase {
   }
 
   static void sendRefresh(std::shared_ptr<RefreshAttempt> attempt) {
-    auto gql = attempt->gql;
+    auto gql = attempt->gql.lock();
+    if (!gql) return;  // the client is gone, and with it anyone to tell
     gql->requestAsync(
         attempt->document, attempt->variables, {}, attempt->options,
         [attempt](graphql::GraphQLOutcome out) mutable {
           attempt->scope->run([&] {
-            auto dispatcher = attempt->gql->dispatcher();
+            const auto client = attempt->gql.lock();
+            const auto dispatcher = client ? client->dispatcher() : nullptr;
             if (dispatcher && resendsRefresh(out, attempt->resends)) {
               attempt->due = std::chrono::steady_clock::now() +
                              std::chrono::milliseconds(kAppTokenRefreshResendWaitsMs[attempt->resends]);
@@ -789,7 +793,8 @@ class PortalAPI : public DomainBase {
   /// the time has come, so it costs one look per drain() and no thread. drain() defers
   /// what is posted during it, so the task never spins inside one drain.
   static void waitThenResend(std::shared_ptr<RefreshAttempt> attempt) {
-    auto dispatcher = attempt->gql->dispatcher();
+    const auto client = attempt->gql.lock();
+    const auto dispatcher = client ? client->dispatcher() : nullptr;
     if (!dispatcher) return;
     dispatcher->post([attempt = std::move(attempt)]() mutable {
       attempt->scope->run([&] {

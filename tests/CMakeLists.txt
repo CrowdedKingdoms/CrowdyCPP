@@ -61,6 +61,11 @@ add_executable(request_rediscover_test request_rediscover_test.cpp)
 target_link_libraries(request_rediscover_test PRIVATE crowdy Threads::Threads)
 add_test(NAME request_rediscover_test COMMAND request_rediscover_test)
 
+# A client uses the address its token refresh answers (0.96.0, Application API v2.95.1).
+add_executable(refresh_address_test refresh_address_test.cpp)
+target_link_libraries(refresh_address_test PRIVATE crowdy)
+add_test(NAME refresh_address_test COMMAND refresh_address_test)
+
 add_executable(default_origin_test default_origin_test.cpp)
 target_link_libraries(default_origin_test PRIVATE crowdy)
 add_test(NAME default_origin_test COMMAND default_origin_test)

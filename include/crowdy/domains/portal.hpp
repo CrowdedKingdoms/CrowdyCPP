@@ -2,6 +2,8 @@
 
 #include <cctype>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -136,15 +138,39 @@ class PortalAPI : public DomainBase {
         });
   }
 
+  /// What is told once a refresh has installed its token (0.96.0): the whole answer.
+  using RefreshedHandler = std::function<void(const AppTokenResponse&)>;
+
+  /// Call `handler` with a refresh's answer right after its token is installed, before
+  /// refresh() returns or refreshAsync()'s callback runs, so the caller's next request
+  /// is already what the handler decided (0.96.0). Empty removes it.
+  ///
+  /// CrowdyClient sets one: an Application API instance answers a refresh with the
+  /// address the client should use from then on (its own while it stays in service, a
+  /// peer's when it is about to be removed; Application API v2.95.1), and the client
+  /// moves its requests there (CrowdyClient::followRefreshAddress). Set your own only on
+  /// a PortalAPI you built over a bare GraphQLClient. Not called for `install=false`:
+  /// whoever installs the token later follows the address then.
+  void setRefreshedHandler(RefreshedHandler handler) {
+    std::lock_guard lock(refreshed_->mutex);
+    refreshed_->handler = std::move(handler);
+  }
+
   /// Same-app refresh: rotate the CURRENT app token (send it as the bearer on
   /// this client) for a fresh one and store it. Call before expiresAt to keep
   /// playing without re-portaling. `install=false` is for lifecycle
   /// coordinators such as CrowdyClient::refreshGameplayToken(), which must
   /// validate and install GraphQL + native-UDP token material together after
   /// quiescing the old connection.
+  ///
+  /// On a CrowdyClient's portal(), a refresh whose answer names another API address than
+  /// the one in use moves the client's requests there before this returns (0.96.0).
   AppTokenResponse refresh(bool install = true) const {
     auto r = AppTokenResponse::fromJson(execUnwrap(kRefreshWithoutServer));
-    if (install && !r.token.empty()) auth_->setToken(r.token);
+    if (install && !r.token.empty()) {
+      auth_->setToken(r.token);
+      refreshed_->tell(r);
+    }
     return r;
   }
 
@@ -160,7 +186,10 @@ class PortalAPI : public DomainBase {
     vars["currentServer"]["ip4"] = currentIp4;
     vars["currentServer"]["clientPort"] = currentClientPort;
     auto r = AppTokenResponse::fromJson(execUnwrap(kRefreshWithServer, vars));
-    if (install && !r.token.empty()) auth_->setToken(r.token);
+    if (install && !r.token.empty()) {
+      auth_->setToken(r.token);
+      refreshed_->tell(r);
+    }
     return r;
   }
 
@@ -170,12 +199,15 @@ class PortalAPI : public DomainBase {
     execUnwrapAsync(
         kRefreshWithoutServer,
         graphql::JVal(), {},
-        [auth = auth_, install, cb = std::move(cb)](
+        [auth = auth_, refreshed = refreshed_, install, cb = std::move(cb)](
             graphql::GraphQLOutcome out) mutable {
           AppTokenResponse r{};
           if (out.ok()) {
             r = AppTokenResponse::fromJson(out.data);
-            if (install && !r.token.empty()) auth->setToken(r.token);
+            if (install && !r.token.empty()) {
+              auth->setToken(r.token);
+              refreshed->tell(r);
+            }
           }
           cb(std::move(out), r);
         });
@@ -194,12 +226,15 @@ class PortalAPI : public DomainBase {
     execUnwrapAsync(
         kRefreshWithServer,
         vars, {},
-        [auth = auth_, install, cb = std::move(cb)](
+        [auth = auth_, refreshed = refreshed_, install, cb = std::move(cb)](
             graphql::GraphQLOutcome out) mutable {
           AppTokenResponse r{};
           if (out.ok()) {
             r = AppTokenResponse::fromJson(out.data);
-            if (install && !r.token.empty()) auth->setToken(r.token);
+            if (install && !r.token.empty()) {
+              auth->setToken(r.token);
+              refreshed->tell(r);
+            }
           }
           cb(std::move(out), r);
         });
@@ -619,8 +654,26 @@ class PortalAPI : public DomainBase {
     return out;
   }
 
+  /// The refreshed handler, held apart from this object: refreshAsync()'s completion can
+  /// run after the PortalAPI is gone, and it reads the handler set at that time, which is
+  /// how a CrowdyClient that was moved is still the one told.
+  struct Refreshed {
+    std::mutex mutex;
+    RefreshedHandler handler;
+
+    void tell(const AppTokenResponse& answer) {
+      RefreshedHandler current;
+      {
+        std::lock_guard lock(mutex);
+        current = handler;
+      }
+      if (current) current(answer);
+    }
+  };
+
   std::shared_ptr<graphql::AuthState> auth_;
   const core::ICrypto& crypto_;
+  std::shared_ptr<Refreshed> refreshed_ = std::make_shared<Refreshed>();
 };
 
 }  // namespace crowdy::domains

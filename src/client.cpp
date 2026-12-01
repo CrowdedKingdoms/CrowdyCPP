@@ -380,10 +380,15 @@ Result<replication::TokenInfo> replicationToken(
   return info;
 }
 
+/// `followAddress` is told the answer once its token is installed and before the
+/// connection reconnects, so the reconnect's assignment already goes to the address the
+/// refresh answered (CrowdyClient::followRefreshAddress). portal().refresh(false) does not
+/// tell its own handler: the token was not installed then.
 GameplayTokenRefreshResult installGameplayRefresh(
     GameplayRefreshPreparation preparation,
     const std::shared_ptr<graphql::AuthState>& auth,
-    domains::AppTokenResponse token) {
+    domains::AppTokenResponse token,
+    const std::function<void(const domains::AppTokenResponse&)>& followAddress) {
   auto result = std::move(preparation.result);
   result.token = std::move(token);
   if (result.token.token.size() != wire::kTokenOctets) {
@@ -429,6 +434,7 @@ GameplayTokenRefreshResult installGameplayRefresh(
   }
 #endif
   result.tokenInstalled = true;
+  if (followAddress) followAddress(result.token);
 
   if (preparation.connection && preparation.reconnect) {
     result.reconnectAttempted = true;
@@ -573,6 +579,15 @@ CrowdyClient::CrowdyClient(ClientConfig config) : config_(std::move(config)) {
 /// every move is the only thing that keeps them honest.
 void CrowdyClient::installSelfHandlers() {
   if (self_) self_->store(this, std::memory_order_release);
+  // A refresh's answer names the address to use from then on (Application API v2.95.1).
+  // Through self_: refreshAsync()'s completion keeps the handler past this client.
+  if (portal_ && self_) {
+    portal_->setRefreshedHandler([self = self_](const domains::AppTokenResponse& token) {
+      if (CrowdyClient* client = self->load(std::memory_order_acquire)) {
+        (void)client->followRefreshAddress(token);
+      }
+    });
+  }
   if (gql_) {
     gql_->setWrongDatacenterHandler(
         [this](const graphql::DatacenterMove& move) {
@@ -800,6 +815,11 @@ RediscoverResult CrowdyClient::rediscoverFrom(
 
 bool CrowdyClient::moveToDatacenter(const std::string& httpUrl,
                                     const std::string& wsUrl) {
+  return moveEndpoints(httpUrl, wsUrl, /*everything=*/true);
+}
+
+bool CrowdyClient::moveEndpoints(const std::string& httpUrl,
+                                 const std::string& wsUrl, bool everything) {
   if (httpUrl.empty()) return false;
   // One move at a time; see moveMutex_.
   std::lock_guard<std::recursive_mutex> moving(*moveMutex_);
@@ -809,27 +829,111 @@ bool CrowdyClient::moveToDatacenter(const std::string& httpUrl,
 
   const std::string endpoint =
       resolveGraphqlEndpoint(httpUrl, config_.graphqlEndpoint);
-  if (!gql_->setEndpoint(endpoint)) return false;
-
-  config_.httpUrl = httpUrl;
   const std::string nextWs = wsUrl.empty() ? httpToWebsocketUrl(httpUrl) : wsUrl;
-  if (!nextWs.empty()) {
-    const std::string resolved =
-        resolveGraphqlEndpoint(nextWs, config_.wsEndpoint);
-    if (subscriptions_ && subscriptions_->setEndpoint(resolved)) {
-      websocketEndpoint_ = resolved;
-      config_.wsUrl = nextWs;
+  const std::string resolvedWs =
+      nextWs.empty() ? std::string() : resolveGraphqlEndpoint(nextWs, config_.wsEndpoint);
+
+  const bool httpMoved = gql_->setEndpoint(endpoint);
+  if (httpMoved) config_.httpUrl = httpUrl;
+
+  bool socketMoved = false;
+  if (subscriptions_ && !resolvedWs.empty()) {
+    if (!everything) {
+      // A refresh answer's address (followRefreshAddress): requests go there now. A live
+      // subscription socket is NOT torn down for it. The instance it is on tells the
+      // socket when it is draining, which re-discovers and moves it then; until then it
+      // works. Whatever opens next (a first subscribe, a reconnect after a failure)
+      // dials the new address.
+      if (httpMoved && subscriptions_->setNextEndpoint(resolvedWs)) {
+        websocketEndpoint_ = resolvedWs;
+        config_.wsUrl = nextWs;
+      }
+    } else if (httpMoved || graphql::addressKey(subscriptions_->endpoint()) ==
+                                graphql::addressKey(resolvedWs)) {
+      // The second case is a socket a refresh left behind: requests are already at this
+      // address, the socket's next dial too, and the socket itself is still live on the
+      // address the client left. A move asked for now (a draining event's re-discovery,
+      // a redirect) brings it along. Without it this call would say "already there" and
+      // the socket would stay on a draining instance until that stopped.
+      if (subscriptions_->setEndpoint(resolvedWs)) {
+        websocketEndpoint_ = resolvedWs;
+        config_.wsUrl = nextWs;
+        socketMoved = true;
+      }
     }
   }
+  if (!httpMoved && !socketMoved) return false;
 
   // Assignment is fetched through the GraphQL client, so it now answers from
   // the new datacenter. Without this the UDP session stays on a Buddy in the
-  // datacenter that just refused the request.
-  if (replication_) {
+  // datacenter that just refused the request. Not for a refresh answer's address:
+  // that is another instance of the same datacenter, and the refresh itself has put
+  // the new token on the realtime server the connection is on.
+  if (everything && httpMoved && replication_) {
     if (auto connection = replication_->activeConnection()) {
       connection->requestReassignment();
     }
   }
+  return true;
+}
+
+bool CrowdyClient::followRefreshAddress(const domains::AppTokenResponse& token) {
+  // The new name first; an Application API older than v2.85.0 answers gameApi* only.
+  const std::string http = !token.applicationApiUrl.empty()
+                               ? token.applicationApiUrl.valueOrEmpty()
+                               : token.gameApiUrl.valueOrEmpty();
+  const std::string ws = !token.applicationApiWsUrl.empty()
+                             ? token.applicationApiWsUrl.valueOrEmpty()
+                             : token.gameApiWsUrl.valueOrEmpty();
+  const std::string target = graphql::addressKey(http);
+  // No address in the answer, or the address in use: nothing changes. From Application
+  // API v2.95.1 that is every refresh but two kinds: the instance is about to be removed,
+  // or the client called through the shared origin.
+  if (target.empty()) return false;
+  const std::string current = gql_->endpoint();
+  if (target == graphql::addressKey(current)) return false;
+
+  // Said once for each address refused, not at every refresh that names it.
+  const auto refuse = [&](const std::string& why) {
+    bool first = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
+      first = refusedRefreshAddress_ != target;
+      refusedRefreshAddress_ = target;
+    }
+    if (first) {
+      core::defaultLogger().log(
+          core::LogLevel::Warn,
+          "a token refresh answered the address " + serverText(http) + ", " + why +
+              "; staying on " + serverText(current));
+    }
+    return false;
+  };
+
+  // THE ANSWER IS TRUSTED OVER WHAT THE CLIENT REMEMBERS, WITH ONE EXCEPTION.
+  //
+  // The instance that answered is in service and names where to be next, which is
+  // better knowledge than a re-discovery's (rediscoverFrom avoids remembered addresses
+  // and falls back to the shared origin; nothing of that applies here). The exception
+  // is an address this client itself could not reach in the last minutes
+  // (UnreachableAddresses): the client is on an address that has just answered a
+  // refresh, and leaving it for one it could not reach would trade a working endpoint
+  // for a failing one. It stays, and the next refresh is asked again.
+  if (unreachable_->contains(http, steadyNowMs())) {
+    return refuse("which this client could not reach in the last minutes");
+  }
+  if (!graphql::isSameEstate(current, http)) {
+    return refuse("which is outside this client's estate");
+  }
+  if (!moveEndpoints(http, ws, /*everything=*/false)) return false;
+  {
+    std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
+    refusedRefreshAddress_.clear();
+  }
+  core::defaultLogger().log(
+      core::LogLevel::Info,
+      "a token refresh answered the address " + serverText(http) +
+          "; requests moved there from " + serverText(current));
   return true;
 }
 
@@ -862,6 +966,7 @@ CrowdyClient& CrowdyClient::operator=(CrowdyClient&& other) noexcept {
   unreachable_ = std::move(other.unreachable_);
   moveMutex_ = std::move(other.moveMutex_);
   warnedNoAppId_ = other.warnedNoAppId_;
+  refusedRefreshAddress_ = std::move(other.refusedRefreshAddress_);
   self_ = std::move(other.self_);
   fallbackAsyncTransport_ =
       std::move(other.fallbackAsyncTransport_);
@@ -1050,8 +1155,9 @@ GameplayTokenRefreshResult CrowdyClient::refreshGameplayToken() {
     return preparation.result;
   }
 #endif
-  return installGameplayRefresh(std::move(preparation), auth_,
-                                std::move(token));
+  return installGameplayRefresh(
+      std::move(preparation), auth_, std::move(token),
+      [this](const domains::AppTokenResponse& answer) { (void)followRefreshAddress(answer); });
 }
 
 void CrowdyClient::refreshGameplayTokenAsync(
@@ -1074,7 +1180,9 @@ void CrowdyClient::refreshGameplayTokenAsync(
 #ifndef CROWDY_NO_EXCEPTIONS
   try {
 #endif
-    auto onRefresh = [auth = auth_, sharedPreparation,
+    // Through self_, as the callback holds nothing of this client that a move would
+    // leave behind.
+    auto onRefresh = [auth = auth_, self = self_, sharedPreparation,
                       sharedCallback](graphql::GraphQLOutcome outcome,
                                       domains::AppTokenResponse token) mutable {
       if (!outcome.ok()) {
@@ -1083,7 +1191,12 @@ void CrowdyClient::refreshGameplayTokenAsync(
         return;
       }
       (*sharedCallback)(installGameplayRefresh(
-          std::move(*sharedPreparation), auth, std::move(token)));
+          std::move(*sharedPreparation), auth, std::move(token),
+          [self](const domains::AppTokenResponse& answer) {
+            if (CrowdyClient* client = self->load(std::memory_order_acquire)) {
+              (void)client->followRefreshAddress(answer);
+            }
+          }));
     };
     const auto& current = sharedPreparation->snapshot.endpoint;
     if (!current.ip4.empty() && current.clientPort > 0) {

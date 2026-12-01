@@ -42,6 +42,9 @@ class AssignmentHttp final : public graphql::IHttpTransport {
   std::vector<std::string> unreachable;
   /// The origin gameClientBootstrap names; empty, the probe is answered like any other call.
   std::string bootstrapNames;
+  /// refreshAppToken requests sent, and the origin their answer names (empty: none).
+  int refreshes = 0;
+  std::string refreshNames;
 
   graphql::HttpResponse send(const graphql::HttpRequest& request) override {
     return sendOutcome(request).response;
@@ -51,8 +54,10 @@ class AssignmentHttp final : public graphql::IHttpTransport {
     requests.push_back(request);
     const bool assignment = request.body.find("ServerWithLeastClients") != std::string::npos;
     const bool bootstrap = request.body.find("GameClientRediscover") != std::string::npos;
+    const bool refresh = request.body.find("RefreshAppToken") != std::string::npos;
     if (assignment) ++assignments;
     if (bootstrap) ++bootstraps;
+    if (refresh) ++refreshes;
     for (const std::string& host : unreachable) {
       if (request.url.find(host) != std::string::npos) {
         return {Errc::SocketError, {}, "HTTP request failed: Could not resolve hostname"};
@@ -66,6 +71,17 @@ class AssignmentHttp final : public graphql::IHttpTransport {
       return {Errc::Ok,
               {200,
                R"({"data":{"serverWithLeastClients":{"serverId":"server-1","ip4":"127.0.0.1","ip6":"","clientPort":39001,"status":"READY","peers":[],"clients":"0","cpuPeakPct":0,"updatedAt":"","createdAt":""}}})"},
+              {}};
+    }
+    if (refresh) {
+      // A new token, authorized on the realtime server the client named, and the address
+      // to use from now on.
+      const std::string url = refreshNames.empty() ? std::string("null") : "\"" + refreshNames + "\"";
+      return {Errc::Ok,
+              {200, R"({"data":{"refreshAppToken":{"token":")" + std::string(64, 'b') +
+                        R"(","gameTokenId":"9007199254740994","userId":"9","appId":"107209219611648","expiresAt":"2099-01-01T00:00:00.000Z","applicationApiUrl":)" +
+                        url + R"(,"gameApiUrl":)" + url +
+                        R"(,"applicationApiWsUrl":null,"gameApiWsUrl":null,"discoveryUrl":"https://ck.game.invalid","launchUrl":null,"runtimeGate":null,"authorizedServer":{"ip4":"127.0.0.1","clientPort":39001}}}})"},
               {}};
     }
     if (bootstrap && !bootstrapNames.empty()) {
@@ -567,6 +583,53 @@ void testAMovedClientsConnectionRediscoversThroughIt() {
   CHECK_EQ(second.config().httpUrl, std::string("https://ck-or-2.game.invalid"));
 }
 
+// 0.96.0, Application API v2.95.1: a refresh answers the address to use from then on, and
+// every refresh path uses it. Here the two that belong to a realtime connection.
+void testAConnectionsRefreshFollowsTheAddressAndKeepsItsServer() {
+  // The connection's own refresh (the session provider): due at once, because the lead is
+  // longer than the token has left.
+  auto http = std::make_shared<AssignmentHttp>();
+  http->refreshNames = "https://ck-or-2.game.invalid";
+  GameSessionOptions options = manualOptions(http);
+  options.replication.refreshLeadMs = std::int64_t{20} * 365 * 24 * 3600 * 1000;
+  GameSession session = startGameSession(appToken(), std::move(options));
+  CHECK(session.ok());
+  for (int i = 0; i < 50 && http->refreshes == 0; ++i) session.connection->pump(10);
+  CHECK_EQ(http->refreshes, 1);
+  // The refresh went to the instance the client was on and named its realtime server.
+  const graphql::HttpRequest& refresh = http->requests.back();
+  CHECK_EQ(refresh.url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK(refresh.body.find("\"ip4\":\"127.0.0.1\"") != std::string::npos);
+  // Requests are on the address it answered, with the new token.
+  CHECK_EQ(session.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(session.client->getToken(), std::string(64, 'b'));
+  // The realtime session is not moved for it: the new token was authorized on the server
+  // the connection is on, and an API instance's address is not the realtime server's.
+  for (int i = 0; i < 5; ++i) session.connection->pump(5);
+  CHECK_EQ(http->assignments, 1);
+  CHECK_EQ(http->refreshes, 1);
+  CHECK(session.connection->state() == replication::ConnState::Connected);
+  CHECK_EQ(session.connection->assignmentSnapshot().ip4, std::string("127.0.0.1"));
+
+  // refreshGameplayToken(): the connection is quiesced, the token installed, the address
+  // used, and the reconnect's assignment is the first request at the new address.
+  auto lifecycle = std::make_shared<AssignmentHttp>();
+  lifecycle->refreshNames = "https://ck-or-2.game.invalid";
+  GameSession second = startGameSession(appToken(), manualOptions(lifecycle));
+  CHECK(second.ok());
+  CHECK_EQ(lifecycle->requests.size(), std::size_t{1});
+  const GameplayTokenRefreshResult rotated = second.client->refreshGameplayToken();
+  CHECK(rotated.ok());
+  CHECK(rotated.reconnected);
+  CHECK_EQ(lifecycle->requests.size(), std::size_t{3});
+  CHECK(lifecycle->requests.at(1).body.find("RefreshAppToken") != std::string::npos);
+  CHECK_EQ(lifecycle->requests.at(1).url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK(lifecycle->requests.at(2).body.find("ServerWithLeastClients") != std::string::npos);
+  CHECK_EQ(lifecycle->requests.at(2).url, std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(bearer(lifecycle->requests.at(2)), "Bearer " + std::string(64, 'b'));
+  CHECK_EQ(second.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+}
+
 }  // namespace
 
 int main() {
@@ -580,6 +643,7 @@ int main() {
   testAnUnansweredAssignmentRediscoversOnce();
   testAnAssignmentThatReachesTheCountAsksOnce();
   testAMovedClientsConnectionRediscoversThroughIt();
+  testAConnectionsRefreshFollowsTheAddressAndKeepsItsServer();
   std::puts("game_session_test: ok");
   return 0;
 }

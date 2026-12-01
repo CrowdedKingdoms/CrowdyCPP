@@ -20,7 +20,8 @@
 /// (the token's gameApiUrl, gameApiWsUrl and discoveryUrl), stores the token there, and opens the
 /// native replication connection signed with it. The token then refreshes on that client as any
 /// app token does (portal().refresh(), refreshGameplayToken(), the connection's proactive
-/// refresh) until its sign-in ends.
+/// refresh) until its sign-in ends, and since 0.96.0 the client's requests go to the API address
+/// each refresh answers (CrowdyClient::followRefreshAddress).
 ///
 ///   auto token = identity.portal().signInWithMinecraft(input);
 ///   crowdy::GameSessionOptions options;

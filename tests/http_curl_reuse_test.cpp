@@ -388,9 +388,9 @@ void testTheLimitsHoldOnAKeptHandle() {
   CHECK(curl->sendOutcome(post(server.url())).status.ok());
 
   // The response limit, on the handle and the connection the call before used.
-  HttpRequest small = post(server.url());
-  small.maxResponseBytes = 8;
-  CHECK(curl->sendOutcome(small).status.code == Errc::ResponseTooLarge);
+  HttpRequest capped = post(server.url());
+  capped.maxResponseBytes = 8;
+  CHECK(curl->sendOutcome(capped).status.code == Errc::ResponseTooLarge);
   CHECK(curl->sendOutcome(post(server.url())).status.ok());  // and the limit went with that call
 
   // The timeout. The call after it gets its answer.

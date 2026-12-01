@@ -2,8 +2,8 @@
 
 ## 0.96.0 A client whose requests get no answer finds another address, and connections are kept
 
-Pinned to CrowdyJS 18.41.0, the same as 0.95.1, and it needs no newer platform release. CrowdyJS and CrowdyPy do
-not carry these changes yet. Your code needs a change in three cases:
+Pinned to CrowdyJS 18.41.0, the same as 0.95.1, and it needs no newer platform release. CrowdyJS 18.41.0 and
+CrowdyPy 0.41.0 do not carry these changes. Your code needs a change in three cases:
 
 - It builds a client that only makes requests (no subscription, no realtime connection) for an app, and that
   client should recover when its API instance goes away. Set `ClientConfig::appId` and `ClientConfig::discoveryUrl`

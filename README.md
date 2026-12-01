@@ -572,7 +572,11 @@ Dependencies (all replaceable through interfaces):
 The wire and replication layers depend only on BSD/Winsock sockets and the
 `ICrypto` interface — no libcurl, no JSON.
 
-The default HTTP transport works with older supported libcurl releases. The
+The default HTTP transport works with older supported libcurl releases. Since
+0.96.0 it keeps up to 8 idle connections between calls, each with the names
+it resolved and its TLS sessions, and drops them when a call does not reach
+its address. A transport is one pool and one cookie jar: clients that share a
+transport through `ClientConfig::transport` share both. The
 optional default WebSocket backend requires libcurl 8.13+ because older
 releases do not provide the fragmented-message semantics it needs. CMake
 feature-detects that backend. It is left out when those APIs are missing, when

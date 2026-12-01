@@ -43,5 +43,19 @@ int main() {
   crowdy::graphql::RediscoverCoordinator coordinator;
   if (coordinator.hasCallback()) return 1;
 
+  // 0.96.0: the addresses a client could not reach, the app of a client that only makes
+  // requests, and what a re-discovery reports.
+  crowdy::graphql::UnreachableAddresses unreachable;
+  unreachable.remember("https://ck-va-2.prod.example.test/graphql", 0);
+  if (!unreachable.contains("wss://ck-va-2.prod.example.test", 1)) return 1;
+  if (crowdy::graphql::addressKey("https://CK-VA-2.prod.example.test:443/graphql") !=
+      "ck-va-2.prod.example.test") {
+    return 1;
+  }
+  crowdy::ClientConfig requestOnly;
+  requestOnly.appId = "107209219611648";
+  const crowdy::RediscoverResult none;
+  if (none.moved || none.onSharedOrigin || none.nowhereElse || !none.endpoint.empty()) return 1;
+
   return 0;
 }

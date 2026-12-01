@@ -904,8 +904,8 @@ assignment's own requests with `connectTimeoutMs = 0` for that reason.
 
 **Parity.** CrowdyJS 18.41.0 has the request-path gap (its `GraphQLClient` throws and asks
 nobody; `SubscriptionManager` alone re-discovers) and no SDK path of its own that asks for a
-realtime server. CrowdyPy has both gaps (`domains/udp.py` re-discovers and asks again on
-any `CrowdyError`; nothing but that path calls `rediscover_endpoint`). The matrix reads from
+realtime server. CrowdyPy 0.41.0 has both gaps (`domains/udp.py` re-discovers and asks again
+on any `CrowdyError`; nothing but that path calls `rediscover_endpoint`). The matrix reads from
 CrowdyJS toward this SDK, so the new surface is the `request-path-rediscovery` entry of
 `NATIVE_FIRST_SURFACES`: it goes stale when CrowdyJS's `src/client.ts` names re-discovery or
 an unreachable endpoint, and is then replaced by `CROSS_CUTTING_BEHAVIORS` entries for what
@@ -919,9 +919,11 @@ CrowdyJS does. The pin did not move.
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.96`),
   a CODEOWNERS path, as every minor bump does.
 - Left: cks-docs has nothing on `ClientConfig::appId`, the request path's re-discovery, the
-  fall back to the shared origin or the kept connections; CrowdyJS and CrowdyPy carry
-  neither change; whether a refresh answer's `applicationApiUrl` should be adopted is not
-  decided; nobody has run this against a tier with an instance removed (the proof is the
+  fall back to the shared origin or the kept connections; CrowdyJS 18.41.0 and CrowdyPy
+  0.41.0 carry neither change, and whatever they add should agree with this SDK on two
+  points: any answered refusal of an assignment is returned (not `PLATFORM_BUSY` alone), and
+  an answer naming an address that failed is not followed; whether a refresh answer's
+  `applicationApiUrl` should be adopted is not decided; nobody has run this against a tier with an instance removed (the proof is the
   fake transports and the loopback server, and one timing run against dev's shared origin).
 
 ## libcurl WebSockets on Windows (0.95.1)

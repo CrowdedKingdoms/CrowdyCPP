@@ -1895,7 +1895,7 @@ const NATIVE_FIRST_SURFACES = {
       absent: ['rediscover', 'Rediscover', 'unreachable', 'Unreachable'],
     },
     note:
-      'a client whose requests get no answer re-discovers without a subscription or a realtime connection (0.96.0): GraphQLClient::setUnreachableHandler counts requests in a row that did not reach the endpoint (ClientConfig::rediscoverAfterFailures, 3), ClientConfig::appId names the app for a client with no connection, and CrowdyClient::rediscoverEndpoint(appId, unreachable) returns a RediscoverResult and falls back to the shared origin (discoveryUrl) when the answer names an address the client could not reach (graphql::UnreachableAddresses: 8 addresses, 5 minutes each). CrowdyJS re-discovers from its subscription socket alone (failed connects, a draining event, an unavailable relay) and CrowdyPy from a failed realtime assignment alone',
+      'a client whose requests get no answer re-discovers without a subscription or a realtime connection (0.96.0): GraphQLClient::setUnreachableHandler counts requests in a row that did not reach the endpoint (ClientConfig::rediscoverAfterFailures, 3), ClientConfig::appId names the app for a client with no connection, and CrowdyClient::rediscoverEndpoint(appId, unreachable) returns a RediscoverResult and falls back to the shared origin (discoveryUrl) when the answer names an address the client could not reach (graphql::UnreachableAddresses: 8 addresses, 5 minutes each). CrowdyJS 18.41.0 re-discovers from its subscription socket alone (failed connects, a draining event, an unavailable relay) and CrowdyPy 0.41.0 from a failed realtime assignment alone',
   },
 };
 

@@ -60,6 +60,20 @@ struct GraphQLOutcome {
 
 using GraphQLCallback = std::function<void(GraphQLOutcome)>;
 
+/// What the request path tells its unreachable handler (0.96.0): the endpoint a run of
+/// requests did not reach.
+struct UnreachableEndpoint {
+  /// The GraphQL endpoint those requests were sent to, which was still the client's when the
+  /// last of them failed.
+  std::string endpoint;
+  /// How many requests in a row got no answer from it.
+  int failures = 0;
+  /// The transport's account of the last one ("Could not resolve hostname"), one line.
+  std::string lastError;
+};
+
+using UnreachableHandler = std::function<void(const UnreachableEndpoint&)>;
+
 /// What a failed outcome says of why (0.95.0): the first GraphQL error's code and message,
 /// the first `retryAfterMs` any of its errors names, or the transport's account when the
 /// API gave no answer of its own. `error` is the outcome's Errc (Rejected for a refusal).
@@ -186,6 +200,39 @@ class GraphQLClient {
     wrongDatacenterHandler_ = std::move(handler);
   }
 
+  /// Tell `handler` when `afterFailures` requests in a row did not reach the endpoint
+  /// (0.96.0, cks-minecraft-mod MC-42). Zero, or an empty handler, switches it off.
+  ///
+  /// Under direct connect the endpoint names one API instance. On 2026-12-01 an instance was
+  /// removed while app tokens still named it: its name stopped resolving, and a client that
+  /// only made requests failed every one of them for as long as it lived, because nothing on
+  /// the request path ever asked where else to go. This is the request path's own signal.
+  ///
+  /// What counts: a request that got no answer (GraphQLErrorKind::Network or Timeout; for
+  /// getOutcome/getAsync a transport failure other than a cancellation or an oversized
+  /// body). Any answer, whatever its HTTP status or its GraphQL errors, starts the count
+  /// again: the endpoint is there. A cancelled request says nothing either way. The outcome
+  /// of a request sent to an endpoint the client has since left is ignored, and setEndpoint()
+  /// starts the count again.
+  ///
+  /// The handler is called once when the count reaches `afterFailures`, outside every lock
+  /// of this client, on the thread that delivered the failing outcome: the caller's for a
+  /// blocking request, and for an async one wherever its callback is delivered
+  /// (Dispatcher::drain() when a dispatcher is set), before that callback. While it runs no
+  /// failure is counted, so requests failing together report once; afterwards the count
+  /// starts again. It may call setEndpoint(). A handler that throws is contained.
+  ///
+  /// Set by CrowdyClient, whose handler re-discovers. A probe made from the handler must use
+  /// another GraphQLClient, as CrowdyClient's does: this one's endpoint is the thing that
+  /// does not answer.
+  void setUnreachableHandler(int afterFailures, UnreachableHandler handler) {
+    std::lock_guard lock(endpointMutex_);
+    // The count is kept: CrowdyClient sets its handler again after a move of the client,
+    // and what the endpoint did not answer before the move still counts.
+    unreachableAfter_ = afterFailures;
+    unreachableHandler_ = std::move(handler);
+  }
+
   /// Inject the engine's async HTTP transport (FHttpModule, etc.).
   void setAsyncTransport(std::shared_ptr<IAsyncHttpTransport> transport) {
     asyncTransport_ = std::move(transport);
@@ -224,6 +271,8 @@ class GraphQLClient {
     std::lock_guard lock(endpointMutex_);
     if (endpoint == endpoint_) return false;
     endpoint_ = std::move(endpoint);
+    // What the endpoint it left did not answer says nothing about this one.
+    unreachableCount_ = 0;
     return true;
   }
 
@@ -236,8 +285,17 @@ class GraphQLClient {
                                std::string_view operationName,
                                const RequestOptions& options = {}) const;
   HttpOutcome sendInline(const HttpRequest& request);
+  /// `endpoint` is the GraphQL endpoint read once by the caller, whose origin the route is on.
   HttpRequest buildGetRequest(std::string_view pathAndQuery,
-                              const RequestOptions& options) const;
+                              const RequestOptions& options,
+                              const std::string& endpoint) const;
+  /// Whether a request sent to `sentTo` (the endpoint it was built for) reached it.
+  enum class Reach { Answered, Unreachable, Unknown };
+  static Reach reachOf(const GraphQLOutcome& outcome);
+  static Reach reachOf(const HttpOutcome& outcome);
+  /// Count it, and call the unreachable handler when the count is reached. Never under
+  /// endpointMutex_ while the handler runs.
+  void noteReach(std::string_view sentTo, Reach reach, std::string_view detail);
   /// Offer a failed outcome to the wrong-datacenter handler. True when the
   /// request is worth re-issuing: either this outcome's redirect moved the
   /// endpoint, or another request's redirect had already moved it away from
@@ -261,6 +319,12 @@ class GraphQLClient {
   mutable std::mutex endpointMutex_;
   std::string endpoint_;
   std::function<bool(const DatacenterMove&)> wrongDatacenterHandler_;
+  /// The unreachable count and its handler, under endpointMutex_ with the endpoint they are
+  /// about.
+  UnreachableHandler unreachableHandler_;
+  int unreachableAfter_ = 0;
+  int unreachableCount_ = 0;
+  bool unreachableHandlerRunning_ = false;
   std::shared_ptr<IHttpTransport> transport_;
   std::shared_ptr<AuthState> auth_;
   std::shared_ptr<IAsyncHttpTransport> asyncTransport_;

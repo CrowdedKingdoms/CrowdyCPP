@@ -375,10 +375,13 @@ class CrowdyClient {
   /// subscriptions, and a fresh UDP assignment. Wired to WRONG_DATACENTER
   /// automatically; call it directly only when you have your own reason to move.
   ///
-  /// Refuses a target outside this client's estate, and returns whether the
-  /// move happened. `wsUrl` may be empty, in which case it is derived from
-  /// httpUrl. False means nothing changed — the endpoint was already current,
-  /// empty, or off-estate.
+  /// Refuses a target the rule for a server-named address refuses
+  /// (graphql::whyNotFollow, 0.96.0: outside this client's estate, another host
+  /// when either is an IP literal, http or ws when the endpoint in use is https
+  /// or wss, userinfo), for `httpUrl` and for `wsUrl` when it is given, and logs
+  /// that once for each address. Returns whether the move happened. `wsUrl` may
+  /// be empty, in which case it is derived from httpUrl. False means nothing
+  /// changed — the endpoint was already current, empty, or refused.
   bool moveToDatacenter(const std::string& httpUrl,
                         const std::string& wsUrl = {});
 
@@ -439,8 +442,11 @@ class CrowdyClient {
   ///   age out in the transport, which another client may share.
   ///
   /// Nothing changes when the answer names no address or the one in use, when it names
-  /// an address this client could not reach in the last minutes (it stays, and logs that
-  /// once for each such address), or when the address is outside this client's estate.
+  /// an address this client could not reach in the last minutes, or when the rule for a
+  /// server-named address refuses the API address or the WebSocket one
+  /// (graphql::whyNotFollow: another estate, another host when either is an IP literal,
+  /// http or ws when the endpoint in use is https or wss). The last two are logged once
+  /// for each address.
   bool followRefreshAddress(const domains::AppTokenResponse& token);
 
   /// Watch the realtime control stream and act on it: SERVER_DRAINING
@@ -481,7 +487,10 @@ class CrowdyClient {
   /// What moveToDatacenter() and followRefreshAddress() share. `everything` is a move of
   /// the whole client (a live subscription socket reconnects, the realtime connection is
   /// reassigned); without it only the request endpoint and the socket's next address move.
-  bool moveEndpoints(const std::string& httpUrl, const std::string& wsUrl, bool everything);
+  /// `serverNamed` holds the addresses to the one rule for an address a server names
+  /// (graphql::whyNotFollow); only the caller's own re-discovery callback moves without it.
+  bool moveEndpoints(const std::string& httpUrl, const std::string& wsUrl, bool everything,
+                     bool serverNamed);
   /// Both rediscoverEndpoint() forms. `currentCounts` is the two-argument form's rule that
   /// the address in use is one the caller could not reach.
   RediscoverResult rediscoverFrom(const std::string& appId,
@@ -512,9 +521,9 @@ class CrowdyClient {
   std::shared_ptr<std::recursive_mutex> moveMutex_ = std::make_shared<std::recursive_mutex>();
   /// The "knows no app id" warning has been logged; under moveMutex_.
   bool warnedNoAppId_ = false;
-  /// The last address a refresh answered that this client refused to move to, so the
-  /// refusal is logged once for it; under moveMutex_.
-  std::string refusedRefreshAddress_;
+  /// The last server-named address this client refused to move to, and why, so the refusal
+  /// is logged once for it; under moveMutex_.
+  std::string refusedAddress_;
   std::shared_ptr<graphql::IAsyncHttpTransport>
       fallbackAsyncTransport_;
   std::string websocketEndpoint_;

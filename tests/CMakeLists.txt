@@ -72,6 +72,11 @@ add_executable(refresh_resend_test refresh_resend_test.cpp)
 target_link_libraries(refresh_resend_test PRIVATE crowdy Threads::Threads)
 add_test(NAME refresh_resend_test COMMAND refresh_resend_test)
 
+# Every path that moves a client on a server's word asks graphql::whyNotFollow (0.96.0).
+add_executable(server_named_address_test server_named_address_test.cpp)
+target_link_libraries(server_named_address_test PRIVATE crowdy)
+add_test(NAME server_named_address_test COMMAND server_named_address_test)
+
 add_executable(default_origin_test default_origin_test.cpp)
 target_link_libraries(default_origin_test PRIVATE crowdy)
 add_test(NAME default_origin_test COMMAND default_origin_test)

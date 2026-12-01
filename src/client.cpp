@@ -3,6 +3,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <optional>
 
 #ifndef CROWDY_NO_EXCEPTIONS
 #include "crowdy/studio/integration.hpp"
@@ -107,6 +108,14 @@ std::int64_t steadyNowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
+}
+
+/// An address as a log line names it: the host and the port (graphql::addressKey), never
+/// the whole URL. A server-named URL can carry userinfo, a path or a query, and the line
+/// is logged.
+std::string named(std::string_view url) {
+  const std::string key = graphql::addressKey(url);
+  return key.empty() ? std::string("an address that does not parse") : serverText(key, 255);
 }
 
 /// The longest the re-discovery probe waits for the shared origin. Since 0.96.0 it runs on
@@ -627,7 +636,7 @@ void CrowdyClient::installSelfHandlers() {
               core::defaultLogger().log(
                   core::LogLevel::Warn,
                   std::to_string(gone.failures) + " requests in a row did not reach " +
-                      serverText(gone.endpoint) + " (" + gone.lastError +
+                      named(gone.endpoint) + " (" + gone.lastError +
                       "); re-discovering an endpoint");
             }
             (void)rediscoverEndpoint(appId, {gone.endpoint});
@@ -779,7 +788,14 @@ RediscoverResult CrowdyClient::rediscoverFrom(
       !(namesCurrent && (currentCounts || unreachable_->contains(current, now)))) {
     // Same-URL is not a move, and reporting one would let a caller believe it had
     // recovered while sitting on the endpoint that just failed.
-    const bool moved = moveToDatacenter(next.httpUrl, next.wsUrl);
+    //
+    // The shared origin's answer is a server's word and is held to the one rule for a
+    // server-named address (moveEndpoints). An answer from the caller's own callback
+    // (ClientConfig::rediscover: a re-mint, a lookup of the caller's) is the caller's
+    // word, as the configuration itself is, and is followed as given. CrowdyJS and
+    // CrowdyPy draw the same line.
+    const bool moved = moveEndpoints(next.httpUrl, next.wsUrl, /*everything=*/true,
+                                     /*serverNamed=*/!config_.rediscover);
     return finish(moved, !moved);
   }
 
@@ -800,33 +816,59 @@ RediscoverResult CrowdyClient::rediscoverFrom(
       unreachable_->contains(shared, now)) {
     core::defaultLogger().log(
         core::LogLevel::Warn,
-        "re-discovery named " + serverText(next.httpUrl) +
+        "re-discovery named " + named(next.httpUrl) +
             ", which this client could not reach, and there is nowhere else to go; staying on " +
-            serverText(current));
+            named(current));
     return finish(false, true);
   }
   const bool moved = moveToDatacenter(shared, {});
   core::defaultLogger().log(
       core::LogLevel::Warn,
-      "re-discovery named " + serverText(next.httpUrl) + ", which this client could not reach; " +
-          (moved ? "using the shared origin " + serverText(shared)
-                 : "the shared origin " + serverText(shared) + " could not be moved to"));
+      "re-discovery named " + named(next.httpUrl) + ", which this client could not reach; " +
+          (moved ? "using the shared origin " + named(shared)
+                 : "the shared origin " + named(shared) + " could not be moved to"));
   return finish(moved, !moved);
 }
 
 bool CrowdyClient::moveToDatacenter(const std::string& httpUrl,
                                     const std::string& wsUrl) {
-  return moveEndpoints(httpUrl, wsUrl, /*everything=*/true);
+  return moveEndpoints(httpUrl, wsUrl, /*everything=*/true, /*serverNamed=*/true);
 }
 
-bool CrowdyClient::moveEndpoints(const std::string& httpUrl,
-                                 const std::string& wsUrl, bool everything) {
+bool CrowdyClient::moveEndpoints(const std::string& httpUrl, const std::string& wsUrl,
+                                 bool everything, bool serverNamed) {
   if (httpUrl.empty()) return false;
   // One move at a time; see moveMutex_.
   std::lock_guard<std::recursive_mutex> moving(*moveMutex_);
-  // A server may only send a client to its own estate. See estate.hpp: the
-  // directive is authenticated, so this bounds what may be ASKED for.
-  if (!graphql::isSameEstate(gql_->endpoint(), httpUrl)) return false;
+  // THE ONE RULE FOR A SERVER-NAMED ADDRESS (graphql::whyNotFollow, estate.hpp), asked
+  // here so that every voice passes it: a WRONG_DATACENTER answer, a re-discovery's
+  // answer and its fall back to the shared origin, and a token refresh's address. For
+  // the requests' address and, when the answer names one, the socket's: the bearer goes
+  // to both. The move is authenticated, so this bounds what may be ASKED for: the same
+  // estate, an IP literal only to itself, and never from https or wss to http or ws.
+  // Not asked of the caller's own re-discovery callback, which is the caller's word.
+  if (serverNamed) {
+    const std::string current = gql_->endpoint();
+    const std::string* refused = &httpUrl;
+    std::optional<std::string> why = graphql::whyNotFollow(current, httpUrl);
+    if (!why && !wsUrl.empty()) {
+      refused = &wsUrl;
+      why = graphql::whyNotFollow(current, wsUrl);
+    }
+    if (why) {
+      // Said once for each address refused, not at every answer that names it.
+      const std::string key = named(*refused) + " " + *why;
+      if (refusedAddress_ != key) {
+        refusedAddress_ = key;
+        core::defaultLogger().log(
+            core::LogLevel::Warn,
+            std::string("this client was told to use the ") +
+                (refused == &wsUrl ? "WebSocket address " : "address ") + named(*refused) +
+                " and did not follow it: " + *why + "; staying on " + named(current));
+      }
+      return false;
+    }
+  }
 
   const std::string endpoint =
       resolveGraphqlEndpoint(httpUrl, config_.graphqlEndpoint);
@@ -894,22 +936,6 @@ bool CrowdyClient::followRefreshAddress(const domains::AppTokenResponse& token) 
   const std::string current = gql_->endpoint();
   if (target == graphql::addressKey(current)) return false;
 
-  // Said once for each address refused, not at every refresh that names it.
-  const auto refuse = [&](const std::string& why) {
-    bool first = false;
-    {
-      std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
-      first = refusedRefreshAddress_ != target;
-      refusedRefreshAddress_ = target;
-    }
-    if (first) {
-      core::defaultLogger().log(
-          core::LogLevel::Warn,
-          "a token refresh answered the address " + serverText(http) + ", " + why +
-              "; staying on " + serverText(current));
-    }
-    return false;
-  };
 
   // THE ANSWER IS TRUSTED OVER WHAT THE CLIENT REMEMBERS, WITH ONE EXCEPTION.
   //
@@ -921,20 +947,33 @@ bool CrowdyClient::followRefreshAddress(const domains::AppTokenResponse& token) 
   // refresh, and leaving it for one it could not reach would trade a working endpoint
   // for a failing one. It stays, and the next refresh is asked again.
   if (unreachable_->contains(http, steadyNowMs())) {
-    return refuse("which this client could not reach in the last minutes");
+    // Said once for each address refused, not at every refresh that names it.
+    bool first = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
+      const std::string key = target + " unreachable";
+      first = refusedAddress_ != key;
+      refusedAddress_ = key;
+    }
+    if (first) {
+      core::defaultLogger().log(
+          core::LogLevel::Warn,
+          "a token refresh answered the address " + named(http) +
+              ", which this client could not reach in the last minutes; staying on " +
+              named(current));
+    }
+    return false;
   }
-  if (!graphql::isSameEstate(current, http)) {
-    return refuse("which is outside this client's estate");
-  }
-  if (!moveEndpoints(http, ws, /*everything=*/false)) return false;
+  // The one rule for a server-named address is asked in moveEndpoints, as for every voice.
+  if (!moveEndpoints(http, ws, /*everything=*/false, /*serverNamed=*/true)) return false;
   {
     std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
-    refusedRefreshAddress_.clear();
+    refusedAddress_.clear();
   }
   core::defaultLogger().log(
       core::LogLevel::Info,
-      "a token refresh answered the address " + serverText(http) +
-          "; requests moved there from " + serverText(current));
+      "a token refresh answered the address " + named(http) + "; requests moved there from " +
+          named(current));
   return true;
 }
 
@@ -967,7 +1006,7 @@ CrowdyClient& CrowdyClient::operator=(CrowdyClient&& other) noexcept {
   unreachable_ = std::move(other.unreachable_);
   moveMutex_ = std::move(other.moveMutex_);
   warnedNoAppId_ = other.warnedNoAppId_;
-  refusedRefreshAddress_ = std::move(other.refusedRefreshAddress_);
+  refusedAddress_ = std::move(other.refusedAddress_);
   self_ = std::move(other.self_);
   fallbackAsyncTransport_ =
       std::move(other.fallbackAsyncTransport_);
@@ -1113,7 +1152,8 @@ CrowdyClient::createCrowdyStudioModRunner(std::string appToken) {
        path = config_.graphqlEndpoint](const graphql::DatacenterMove& move) {
         auto client = weak.lock();
         if (!client || move.applicationApiUrl.empty()) return false;
-        if (!graphql::isSameEstate(client->endpoint(), move.applicationApiUrl)) return false;
+        // The one rule for a server-named address, as the client's own handler asks it.
+        if (!graphql::mayFollow(client->endpoint(), move.applicationApiUrl)) return false;
         return client->setEndpoint(resolveGraphqlEndpoint(move.applicationApiUrl, path));
       });
   return std::make_unique<studio::CrowdyStudioModRunner>(

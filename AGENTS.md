@@ -1061,7 +1061,9 @@ paths read it (the portal's handler, both gameplay refreshes); a caller's own
   another branch is refused ("parity target mismatch"), and `/tmp` does not last.
 - `schema.gql` is the published SDL again (`npm run schema:drift` said it had moved:
   v2.91.0's `newOrganizationGraceDays`, an operator's field that nothing here selects). The
-  docs site serves the SDL of Application API v2.94.0; dev and test run v2.95.1.
+  SDL the docs site serves has that field and none of what v2.95.0 added; which Application
+  API release it was taken from was not read. Dev and test run v2.95.1 (the release brief's
+  word, not checked from here).
 - **CrowdyJS 18.42.0's schema is ahead of the published one by what v2.95.0 added**, nine
   differences: the roots `fleetSessions`, `voxelUpdateCount` and `deleteVoxelUpdates`, their
   inputs and answers (`FleetSessionInfo`, `VoxelUpdateSelectionInput`, `VoxelUpdateCount`,

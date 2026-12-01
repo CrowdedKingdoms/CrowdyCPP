@@ -478,6 +478,8 @@ class CrowdyClient {
   /// replication thread already could. Recursive, because a transport may answer a socket's
   /// close from inside the move.
   std::shared_ptr<std::recursive_mutex> moveMutex_ = std::make_shared<std::recursive_mutex>();
+  /// The "knows no app id" warning has been logged; under moveMutex_.
+  bool warnedNoAppId_ = false;
   std::shared_ptr<graphql::IAsyncHttpTransport>
       fallbackAsyncTransport_;
   std::string websocketEndpoint_;

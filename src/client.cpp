@@ -603,12 +603,17 @@ void CrowdyClient::installSelfHandlers() {
       gql_->setUnreachableHandler(
           config_.rediscoverAfterFailures,
           [this](const graphql::UnreachableEndpoint& gone) {
-            core::defaultLogger().log(
-                core::LogLevel::Warn,
-                std::to_string(gone.failures) + " requests in a row did not reach " +
-                    serverText(gone.endpoint) + " (" + gone.lastError +
-                    "); re-discovering an endpoint");
-            (void)rediscoverEndpoint(activeAppId(), {gone.endpoint});
+            const std::string appId = activeAppId();
+            // With an app to ask about, or a callback of the caller's own that may need
+            // none. Otherwise bootstrapRediscover says, once, why nothing happens.
+            if (!appId.empty() || config_.rediscover) {
+              core::defaultLogger().log(
+                  core::LogLevel::Warn,
+                  std::to_string(gone.failures) + " requests in a row did not reach " +
+                      serverText(gone.endpoint) + " (" + gone.lastError +
+                      "); re-discovering an endpoint");
+            }
+            (void)rediscoverEndpoint(appId, {gone.endpoint});
           });
     } else {
       gql_->setUnreachableHandler(0, {});
@@ -623,11 +628,20 @@ graphql::RediscoveredEndpoint CrowdyClient::bootstrapRediscover(
   if (appId.empty()) {
     // The shared origin is asked where an app is served. A client with no realtime
     // connection and no ClientConfig::appId cannot say which, and until 0.96.0 it stayed
-    // on its endpoint without a word.
-    core::defaultLogger().log(
-        core::LogLevel::Warn,
-        "cannot re-discover: this client knows no app id; set ClientConfig::appId "
-        "(gameClientConfig() does) or connect replication first");
+    // on its endpoint without a word. Said once: an identity client plays no app, and its
+    // failing requests would otherwise say this every third time.
+    bool first = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
+      first = !warnedNoAppId_;
+      warnedNoAppId_ = true;
+    }
+    if (first) {
+      core::defaultLogger().log(
+          core::LogLevel::Warn,
+          "cannot re-discover: this client knows no app id; set ClientConfig::appId "
+          "(gameClientConfig() does) or connect replication first");
+    }
     return result;
   }
 
@@ -846,6 +860,7 @@ CrowdyClient& CrowdyClient::operator=(CrowdyClient&& other) noexcept {
   rediscover_ = std::move(other.rediscover_);
   unreachable_ = std::move(other.unreachable_);
   moveMutex_ = std::move(other.moveMutex_);
+  warnedNoAppId_ = other.warnedNoAppId_;
   self_ = std::move(other.self_);
   fallbackAsyncTransport_ =
       std::move(other.fallbackAsyncTransport_);

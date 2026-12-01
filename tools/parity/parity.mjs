@@ -82,6 +82,47 @@ const SCHEMA_BASELINE = {
   // SDL at v2.88.0) went stale the same day, when the published SDL caught up, and refused
   // the promotion to test. 0.94.1 synced the snapshot and removed it. A dated group written
   // because the published SDL trails is checked against the SDL again before a promotion.
+
+  // 2026-12-01, CrowdyCPP 0.96.0, the pin at CrowdyJS 18.42.0. CrowdyJS copies the
+  // Application API's dev schema (v2.95.1). This snapshot is the published SDL, which the
+  // docs site serves at v2.91.0 and which does not carry what v2.95.0 added: the open
+  // fleet sessions and the removal of recorded voxel edits. Every root field below is
+  // implemented here from a document written in a header (the root scan reads those), so
+  // each difference is covered. THE SCHEMA SYNC THAT BRINGS v2.95 TURNS EVERY ENTRY STALE
+  // AND THE GATE SAYS SO: delete this group then, and move the four documents to
+  // operations/ (AGENTS.md, "What to do when the published schema has v2.95"). Run
+  // `npm run schema:drift` before a release and before a promotion while it stands.
+  ...classifySchema(
+    [
+      'type:Mutation.deleteVoxelUpdates',
+      'type:Query.fleetSessions',
+      'type:Query.voxelUpdateCount',
+    ],
+    CATEGORY.COVERED,
+    'the open fleet sessions and the count and removal of recorded voxel edits (Application API v2.95.0), implemented in fleetSessions().list and voxels().count / remove / removeUntilComplete from documents written in the headers (FleetSessionsAPI::kFleetSessionsDocument, VoxelsAPI::kVoxelUpdateCountDocument, kDeleteVoxelUpdatesDocument); the published SDL this snapshot is synced from does not carry them yet (waived 2026-12-01)',
+    'member-only',
+    'CrowdyJS',
+  ),
+  ...classifySchema(
+    [
+      'input:DeleteVoxelUpdatesInput',
+      'input:VoxelUpdateSelectionInput',
+      'type:DeleteVoxelUpdatesResult',
+      'type:FleetSessionInfo',
+      'type:VoxelUpdateCount',
+    ],
+    CATEGORY.COVERED,
+    'the inputs and the answers of those calls (Application API v2.95.0): VoxelsAPI passes the inputs as the caller builds them and returns the answers as graphql::Json, with VoxelUpdatesDeletion for the totals, and domains::FleetSessionListing reads a listed session; the published SDL this snapshot is synced from does not carry them yet (waived 2026-12-01)',
+    'definition-only',
+    'CrowdyJS',
+  ),
+  ...classifySchema(
+    ['type:OrgManagedPlayerSettings.fleetSessionsOpen'],
+    CATEGORY.COVERED,
+    'how many fleet sessions an organization has open (Application API v2.95.0), selected by admin().managedPlayers().settings() from a document written in the header (ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument); the published SDL this snapshot is synced from does not carry the field yet (waived 2026-12-01)',
+    'member-only',
+    'CrowdyJS',
+  ),
 };
 
 const ROOT_CLASSIFICATIONS = {
@@ -700,6 +741,8 @@ const METHOD_ALIASES = {
   // `delete` is a C++ keyword.
   'ManagedPlayersAPI.delete': 'remove',
   'ManagedPlayersAPI.deleteMany': 'removeMany',
+  'VoxelsAPI.delete': 'remove',
+  'VoxelsAPI.deleteUntilComplete': 'removeUntilComplete',
   'OrganizationsAPI.setMemberRoles': 'updateMemberRoles',
   'PaymentsAPI.capturePaypal': 'capturePaypalCheckout',
   'PaymentsAPI.create': 'createCheckout',
@@ -731,6 +774,8 @@ const ASYNC_TWIN_WAIVERS = {
     'a blocking poll over buildStatus; an event loop polls buildStatusAsync on its own timer',
   'ExecAPI.waitForModBuild':
     'a blocking poll over modBuildStatus; an event loop polls modBuildStatusAsync on its own timer',
+  'VoxelsAPI.deleteUntilComplete':
+    'a blocking loop over remove(); an event loop calls removeAsync again until the answer is complete',
 };
 
 const CLASS_MAP = {
@@ -804,12 +849,39 @@ const CROSS_CUTTING_EXPORT_MODULES = {
     'include/crowdy/graphql/datacenter_redirect.hpp',
   ),
   'src/bootstrap-rediscover.ts': exportModule(
-    ['BootstrapRediscoverOptions', 'createBootstrapRediscover'],
+    ['BootstrapRediscoverOptions', 'REDISCOVER_PROBE_TIMEOUT_MS', 'createBootstrapRediscover'],
     CATEGORY.NATIVE,
-    'bootstrap re-discovery is built into the client from ClientConfig::discoveryUrl',
+    'bootstrap re-discovery is built into the client from ClientConfig::discoveryUrl; its question waits graphql::kRediscoverProbeTimeoutMs at most (10 s, 0.96.0)',
     {
       BootstrapRediscoverOptions: 'RediscoveredEndpoint',
+      REDISCOVER_PROBE_TIMEOUT_MS: 'kRediscoverProbeTimeoutMs',
       createBootstrapRediscover: 'RediscoverCoordinator',
+    },
+    'include/crowdy/graphql/rediscover.hpp',
+  ),
+  // CrowdyJS 18.42.0: the one rule for an address a server names, and the addresses a
+  // client could not reach. Neither is exported from the package root; both are the same
+  // rule here, phrase for phrase and number for number.
+  'src/estate.ts': exportModule(
+    ['isSameEstate', 'mayFollow', 'whyNotFollow'],
+    CATEGORY.NATIVE,
+    'graphql::isSameEstate, whyNotFollow and mayFollow in crowdy/graphql/estate.hpp: the same estate, an IP literal only to itself, never from https or wss to http or ws (0.96.0). This SDK also refuses userinfo, a backslash, a space, a control character and a host with an empty label, which CrowdyJS leaves to new URL()',
+    {
+      isSameEstate: 'isSameEstate',
+      mayFollow: 'mayFollow',
+      whyNotFollow: 'whyNotFollow',
+    },
+    'include/crowdy/graphql/estate.hpp',
+  ),
+  'src/unreachable-addresses.ts': exportModule(
+    ['UNREACHABLE_ADDRESSES_MAX', 'UNREACHABLE_ADDRESS_FORGET_MS', 'UnreachableAddresses', 'addressKey'],
+    CATEGORY.NATIVE,
+    'graphql::UnreachableAddresses and addressKey in crowdy/graphql/rediscover.hpp: at most kMaxAddresses (8) addresses, each forgotten kForgetAfterMs (5 minutes) after it was last reported, keyed by host and the port when it is not the scheme\'s own (0.96.0)',
+    {
+      UNREACHABLE_ADDRESSES_MAX: 'kMaxAddresses',
+      UNREACHABLE_ADDRESS_FORGET_MS: 'kForgetAfterMs',
+      UnreachableAddresses: 'UnreachableAddresses',
+      addressKey: 'addressKey',
     },
     'include/crowdy/graphql/rediscover.hpp',
   ),
@@ -1418,9 +1490,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
   // or a page's worker. A native program is neither, and the Application API refuses an org
   // token sent with an Origin header whatever the client says about itself.
   'src/server-only.ts': exportModule(
-    ['RuntimeScope', 'assertOrganizationServer', 'organizationServerRefusal'],
+    ['RuntimeScope', 'assertOrganizationServer', 'assertOrganizationServerForOrgToken', 'organizationServerRefusal'],
     CATEGORY.BROWSER,
-    "refuses an org-token call made from a browser page or a page's worker by reading the JavaScript runtime's globals; a native program has no page to be in, and admin().fleetSessions() says where the org token belongs",
+    "refuses an org-token call made from a browser page or a page's worker by reading the JavaScript runtime's globals (for fleetSessions.list and close, only when the bearer is an org token: an admin's session may call them from a page, 18.42.0); a native program has no page to be in, and admin().fleetSessions() says where the org token belongs and that an admin's session may list and close",
   ),
 };
 
@@ -1843,6 +1915,107 @@ const CROSS_CUTTING_BEHAVIORS = {
       'the page bounds a CLIENT half\'s voxel_set to the game\'s voxelBounds (default positions 0-15 and types 0-255, 18.7.0); a native engine bounds the voxel writes of its own sandbox',
     ),
   },
+  // CrowdyJS 18.42.0 (CrowdyCPP 0.96.0): a client whose requests get no answer finds another
+  // address, a refresh's answer names the address to use, a lost refresh is sent again, and
+  // every move on a server's word asks one rule. The markers go stale when that source
+  // changes, and the notes say where the two SDKs differ on purpose.
+  'request-path-unreachable-count': {
+    path: 'src/client.ts',
+    markers: ['export interface UnreachableEndpoint {', 'private unreachableCount = 0;'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'GraphQLClient::setUnreachableHandler(afterFailures, handler) and graphql::UnreachableEndpoint: requests in a row that got no answer (graphql::gotNoAnswer) are counted against the endpoint they were sent to, any answer starts the count again, and the handler runs once at the count, outside the client\'s locks (0.96.0)',
+    ),
+  },
+  'request-names-its-endpoint': {
+    path: 'src/client.ts',
+    markers: ['(`portal.refresh` sends a lost refresh again this way, with the token it still holds).'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'RequestOptions::endpoint sends a request to a named endpoint whatever the client\'s is by then, counts toward the unreachable count only while that is the client\'s endpoint, and a WRONG_DATACENTER retry goes where the client moved (0.96.0)',
+    ),
+  },
+  'got-no-answer': {
+    path: 'src/dropped-read.ts',
+    markers: ['export function gotNoAnswer(error: unknown): boolean {'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::gotNoAnswer(outcome) in crowdy/graphql/graphql_client.hpp: a network failure, a timeout, a body that is not GraphQL, or a 502, 503 or 504 with no GraphQL errors; a refusal is an answer whatever status it came with. It decides the unreachable count, an assignment\'s one re-discovery and the refresh resend (0.96.0)',
+    ),
+  },
+  'request-path-rediscovery': {
+    path: 'src/crowdy-client.ts',
+    markers: [
+      'export interface RediscoverResult {',
+      'this.graphql.setUnreachableHandler(afterFailures, async (gone) => {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'CrowdyClient sets the unreachable handler in installSelfHandlers() and re-discovers with the endpoint that did not answer; rediscoverEndpoint(appId, unreachable) returns a RediscoverResult (moved, endpoint, onSharedOrigin, nowhereElse) and falls back to the shared origin when the answer names an address the client could not reach (0.96.0)',
+    ),
+  },
+  'request-only-client-app-id': {
+    path: 'src/crowdy-client.ts',
+    markers: ["if (typeof answer?.appId === 'string' && answer.appId) this.tokenAppId = answer.appId;"],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'ClientConfig::appId names the app of a client with no realtime connection, and activeAppId() falls back to it; gameClientConfig() and startGameSession() set it from the app token, where CrowdyJS also learns it from an app token the client stores (0.96.0)',
+    ),
+  },
+  'rediscover-callers-callback': {
+    path: 'src/crowdy-client.ts',
+    markers: ['const why = this.callerRediscovers'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'the answer of ClientConfig::rediscover is held to graphql::whyNotFollow like the shared origin\'s, as it was held to the estate before 0.96.0; CrowdyJS follows its caller\'s callback as given, which is recorded as a follow-up for CrowdyJS (a bound is not loosened to match a sibling)',
+    ),
+  },
+  'refresh-answer-address': {
+    path: 'src/crowdy-client.ts',
+    markers: [
+      'if (!refreshed || !this.followsRefreshAddress) return;',
+      'if (!wsUrl || !this.realtime.followEndpoint(wsUrl)) {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'CrowdyClient::followRefreshAddress, told by PortalAPI::setRefreshedHandler and by the gameplay refresh: after a refresh installs its token, requests go to the answer\'s applicationApiUrl when it names another address than the one in use (meant for Application API v2.95.1). CrowdyJS moves nothing while a realtime connection is wanted, because its requests and its socket share an instance; a native client has no such tie, so here the requests move, an open subscription socket stays (GraphQLSubscriptionClient::setNextEndpoint) and the realtime connection keeps its server (0.96.0)',
+    ),
+  },
+  'follow-refresh-address-switch': {
+    path: 'src/crowdy-client.ts',
+    markers: ['followRefreshAddress?: boolean;', 'this.followsRefreshAddress = config.followRefreshAddress !== false;'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'ClientConfig::followRefreshAddress (default true): false installs a refresh\'s token and moves nothing (0.96.0)',
+    ),
+  },
+  'refresh-resend': {
+    path: 'src/domains/portal.ts',
+    markers: [
+      'export const APP_TOKEN_REFRESH_RESEND_WAITS_MS: readonly number[] = [500, 2_000];',
+      'const sentTo = this.api.getEndpoint();',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'PortalAPI::refresh sends a refresh that got no answer again, twice at most, domains::kAppTokenRefreshResendWaitsMs (500 and 2,000 ms) apart, with the token still held and to the endpoint of the first send; the blocking forms wait on the calling thread (setResendWait), the async forms on the Dispatcher (0.96.0, Application API v2.95.0)',
+    ),
+  },
+  'voxel-updates-delete-max-calls': {
+    path: 'src/domains/voxels.ts',
+    markers: ['export const VOXEL_UPDATES_DELETE_MAX_CALLS = 40;', 'export interface VoxelUpdatesDeletion {'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kVoxelUpdatesDeleteMaxCalls (40) and domains::VoxelUpdatesDeletion, what voxels().removeUntilComplete answers (0.96.0)',
+    ),
+  },
+  'fleet-session-listing': {
+    path: 'src/domains/fleetSessions.ts',
+    markers: ["export type FleetSessionListing = FleetSessionsQuery['fleetSessions'][number];"],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::FleetSessionListing, what fleetSessions().list answers for each open session; close() says an organization admin\'s session may end any of the organization\'s sessions (0.96.0, Application API v2.95.0)',
+    ),
+  },
 };
 
 const STRICT_NATIVE_SURFACE_GAPS = [];
@@ -1859,69 +2032,11 @@ const NATIVE_FIRST_SURFACES = {
   // CROSS_CUTTING_EXPORT_MODULES maps src/fleet-wire.ts and src/fleet/, and
   // CROSS_CUTTING_BEHAVIORS holds the rest.
   //
-  // 0.96.0: the request path re-discovers (the incident of 2026-12-01). CrowdyJS 18.41.0's
-  // GraphQLClient (src/client.ts) throws CrowdyNetworkError or CrowdyTimeoutError and asks
-  // nobody: only SubscriptionManager's connect failures start a re-discovery there, and a
-  // client with no subscription holds no app id to ask about. When src/client.ts names
-  // re-discovery or an unreachable endpoint this goes stale: delete it and pin what CrowdyJS
-  // does in CROSS_CUTTING_BEHAVIORS.
-  'request-path-rediscovery': {
-    native: [
-      {
-        path: 'include/crowdy/graphql/graphql_client.hpp',
-        markers: [
-          'struct UnreachableEndpoint',
-          'void setUnreachableHandler(int afterFailures, UnreachableHandler handler)',
-        ],
-      },
-      {
-        path: 'include/crowdy/client.hpp',
-        markers: [
-          'std::string appId;',
-          'struct RediscoverResult',
-          'RediscoverResult rediscoverEndpoint(const std::string& appId,',
-        ],
-      },
-      {
-        path: 'include/crowdy/graphql/rediscover.hpp',
-        markers: [
-          'class UnreachableAddresses',
-          'inline std::string addressKey(std::string_view url)',
-        ],
-      },
-    ],
-    crowdyjs: {
-      path: 'src/client.ts',
-      absent: ['rediscover', 'Rediscover', 'unreachable', 'Unreachable'],
-    },
-    note:
-      'a client whose requests get no answer re-discovers without a subscription or a realtime connection (0.96.0): GraphQLClient::setUnreachableHandler counts requests in a row that did not reach the endpoint (ClientConfig::rediscoverAfterFailures, 3), ClientConfig::appId names the app for a client with no connection, and CrowdyClient::rediscoverEndpoint(appId, unreachable) returns a RediscoverResult and falls back to the shared origin (discoveryUrl) when the answer names an address the client could not reach (graphql::UnreachableAddresses: 8 addresses, 5 minutes each). CrowdyJS 18.41.0 re-discovers from its subscription socket alone (failed connects, a draining event, an unavailable relay) and CrowdyPy 0.41.0 from a failed realtime assignment alone',
-  },
-  // 0.96.0: a token refresh's address. CrowdyJS 18.41.0's PortalAPI.refresh (src/domains/portal.ts)
-  // stores the token and returns the answer; nothing moves an endpoint from it. When
-  // portal.ts moves one, or names a handler for the refreshed answer, this goes stale.
-  'refresh-answer-address': {
-    native: [
-      {
-        path: 'include/crowdy/client.hpp',
-        markers: ['bool followRefreshAddress(const domains::AppTokenResponse& token);'],
-      },
-      {
-        path: 'include/crowdy/domains/portal.hpp',
-        markers: ['void setRefreshedHandler(RefreshedHandler handler)'],
-      },
-      {
-        path: 'include/crowdy/graphql/subscription_client.hpp',
-        markers: ['bool setNextEndpoint(std::string_view endpoint);'],
-      },
-    ],
-    crowdyjs: {
-      path: 'src/domains/portal.ts',
-      absent: ['setEndpoint', 'onRefreshed', 'followRefresh', 'refreshAddress', 'RefreshAddress'],
-    },
-    note:
-      'a client uses the address its token refresh answers (0.96.0, meant for Application API v2.95.1): after a refresh installs its token, requests go to the answer\'s applicationApiUrl when it names another address than the one in use (CrowdyClient::followRefreshAddress, told by PortalAPI::setRefreshedHandler), an open subscription socket stays and the next one dials applicationApiWsUrl (GraphQLSubscriptionClient::setNextEndpoint), and the realtime connection keeps its server. CrowdyJS 18.41.0 stores the token and stays on its endpoint',
-  },
+  // `request-path-rediscovery` and `refresh-answer-address` were here for the hours 0.96.0
+  // was ahead of CrowdyJS (2026-12-01). CrowdyJS 18.42.0 carries both, so they went stale at
+  // the re-pin: src/estate.ts and src/unreachable-addresses.ts are in
+  // CROSS_CUTTING_EXPORT_MODULES, and the `request-path-*`, `refresh-*` and `got-no-answer`
+  // entries of CROSS_CUTTING_BEHAVIORS hold the rest.
 };
 
 if (!existsSync(join(crowdyjsPath, 'schema.gql'))) {

@@ -164,6 +164,11 @@ add_executable(users_test users_test.cpp)
 target_link_libraries(users_test PRIVATE crowdy)
 add_test(NAME users_test COMMAND users_test)
 
+# Counting and removing recorded voxel edits (0.96.0, Application API v2.95.0).
+add_executable(voxel_edits_test voxel_edits_test.cpp)
+target_link_libraries(voxel_edits_test PRIVATE crowdy)
+add_test(NAME voxel_edits_test COMMAND voxel_edits_test)
+
 add_executable(managed_players_test managed_players_test.cpp)
 target_link_libraries(managed_players_test PRIVATE crowdy)
 add_test(NAME managed_players_test COMMAND managed_players_test)

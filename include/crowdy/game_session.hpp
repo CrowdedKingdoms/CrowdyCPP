@@ -40,6 +40,7 @@ replication::TokenInfo replicationTokenOf(const domains::AppTokenResponse& token
 /// store, timeouts) with its origins replaced by the token's. httpUrl is gameApiUrl, wsUrl is
 /// gameApiWsUrl (wsEndpoint is cleared), discoveryUrl is discoveryUrl. An origin the token leaves
 /// null falls back to `fallbackOrigin` (httpUrl and discoveryUrl), then to what `base` had.
+/// appId is the token's (0.96.0), so the client can re-discover without a realtime connection.
 ClientConfig gameClientConfig(const domains::AppTokenResponse& token, ClientConfig base = {},
                               std::string_view fallbackOrigin = {});
 

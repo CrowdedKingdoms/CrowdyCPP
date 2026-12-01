@@ -133,6 +133,13 @@ void testGameClientConfig() {
   CHECK_EQ(game.discoveryUrl, std::string("https://ck.game.invalid"));
   CHECK(game.wsEndpoint.empty());
   CHECK_EQ(game.timeoutMs, 1234L);
+  // The app the token is for (0.96.0): what the client asks the shared origin about.
+  CHECK_EQ(game.appId, std::string("107209219611648"));
+  base.appId = "5";
+  CHECK_EQ(gameClientConfig(appToken(), base).appId, std::string("107209219611648"));
+  domains::AppTokenResponse appless = appToken();
+  appless.appId.clear();
+  CHECK_EQ(gameClientConfig(appless, base).appId, std::string("5"));
 
   // A token without its own origins (an older API, a local stack) goes to the fallback, then
   // to what the base had.
@@ -498,6 +505,68 @@ void testAnUnansweredAssignmentRediscoversOnce() {
            std::string("https://ck-or-2.game.invalid/graphql"));
 }
 
+// The request path counts unanswered requests as well (0.96.0, MC-42). When the assignment
+// is the one that reaches the count, the client has re-discovered and moved by the time
+// its outcome comes back: the retry goes there, and the shared origin is asked once.
+void testAnAssignmentThatReachesTheCountAsksOnce() {
+  auto http = std::make_shared<AssignmentHttp>();
+  http->unreachable = {"ck-or-1.game.invalid"};
+  http->bootstrapNames = "https://ck-or-2.game.invalid";
+  ClientConfig base;
+  base.transport = http;
+  auto client = std::make_shared<CrowdyClient>(gameClientConfig(appToken(), base));
+  CHECK(client->portal().adoptAppToken(appToken()).ok());
+  // No realtime connection yet, and the client knows its app from the token.
+  CHECK_EQ(client->activeAppId(), std::string("107209219611648"));
+  CHECK(!client->graphqlClient().requestOutcome("query Ping { ok }").ok());
+  CHECK(!client->graphqlClient().requestOutcome("query Ping { ok }").ok());
+  CHECK_EQ(http->bootstraps, 0);
+
+  replication::Config config;
+  config.manualPump = true;
+  config.sessionReadyWaitMs = 0;
+  config.appId = 107209219611648;
+  config.token = replicationTokenOf(appToken());
+  const auto connected = client->replication().connectWithStatus(config, {});
+  CHECK(connected.status.ok());
+  CHECK_EQ(http->bootstraps, 1);
+  CHECK_EQ(http->assignments, 2);
+  CHECK_EQ(http->requests.size(), std::size_t{5});
+  CHECK_EQ(http->requests.at(2).url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK(http->requests.at(3).body.find("GameClientRediscover") != std::string::npos);
+  CHECK_EQ(http->requests.at(4).url, std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+}
+
+// A connection kept past a move of its client re-discovers through the client that owns it
+// now. Until 0.96.0 the session provider's callback held the address of the client it was
+// made in, and a reassignment after a move called into the moved-from one.
+void testAMovedClientsConnectionRediscoversThroughIt() {
+  auto http = std::make_shared<AssignmentHttp>();
+  ClientConfig base;
+  base.transport = http;
+  CrowdyClient first(gameClientConfig(appToken(), base));
+  CHECK(first.portal().adoptAppToken(appToken()).ok());
+  replication::Config config;
+  config.manualPump = true;
+  config.sessionReadyWaitMs = 0;
+  config.appId = 107209219611648;
+  config.token = replicationTokenOf(appToken());
+  const auto connected = first.replication().connectWithStatus(config, {});
+  CHECK(connected.status.ok());
+  CHECK_EQ(http->assignments, 1);
+
+  CrowdyClient second(std::move(first));
+  http->unreachable = {"ck-or-1.game.invalid"};
+  http->bootstrapNames = "https://ck-or-2.game.invalid";
+  connected.connection->disconnect();
+  CHECK(connected.connection->connect().ok());
+  CHECK_EQ(http->bootstraps, 1);
+  CHECK_EQ(http->assignments, 3);
+  CHECK_EQ(second.graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(second.config().httpUrl, std::string("https://ck-or-2.game.invalid"));
+}
+
 }  // namespace
 
 int main() {
@@ -509,6 +578,8 @@ int main() {
   testAssignmentRetriesAndFailures();
   testAnAnsweredRefusalIsNotAskedAgain();
   testAnUnansweredAssignmentRediscoversOnce();
+  testAnAssignmentThatReachesTheCountAsksOnce();
+  testAMovedClientsConnectionRediscoversThroughIt();
   std::puts("game_session_test: ok");
   return 0;
 }

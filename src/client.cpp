@@ -2,6 +2,7 @@
 #include "crowdy/client.hpp"
 
 #include <cctype>
+#include <chrono>
 
 #ifndef CROWDY_NO_EXCEPTIONS
 #include "crowdy/studio/integration.hpp"
@@ -100,6 +101,20 @@ std::string httpToWebsocketUrl(std::string_view httpUrl) {
   return url;
 }
 
+/// Milliseconds on the monotonic clock, for the addresses a client remembers it could not
+/// reach (graphql::UnreachableAddresses).
+std::int64_t steadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+/// The longest the re-discovery probe waits for the shared origin. Since 0.96.0 it runs on
+/// the thread of a request that has just failed, which has already waited its own timeout;
+/// the question is one small query, and the shared origin either answers it quickly or is
+/// in no state to say where to go. CrowdyPy's probe waits the same 10 s.
+constexpr long kRediscoverProbeTimeoutMs = 10'000;
+
 /// Bridges the replication client to this CrowdyClient's GraphQL client:
 /// serverWithLeastClients for assignment, refreshAppToken (current app token as
 /// bearer) for rotation.
@@ -107,13 +122,17 @@ class ClientSessionProvider final : public replication::ISessionProvider {
  public:
   /// `rediscover` is asked for a better endpoint when an assignment gets no
   /// answer. It returns whether the client moved; a true earns one retry.
+  /// `endpoint` reads the GraphQL endpoint in use, so the provider can tell that the
+  /// client moved while its request was out (0.96.0).
   ClientSessionProvider(domains::ServerStatusAPI& serverStatus, domains::PortalAPI& portal,
                         const core::ILogger& logger,
-                        std::function<bool()> rediscover = {})
+                        std::function<bool()> rediscover = {},
+                        std::function<std::string()> endpoint = {})
       : serverStatus_(serverStatus),
         portal_(portal),
         logger_(logger),
-        rediscover_(std::move(rediscover)) {}
+        rediscover_(std::move(rediscover)),
+        endpoint_(std::move(endpoint)) {}
 
   Result<replication::Assignment> assignServer() override {
     replication::AssignmentFailure why;
@@ -122,6 +141,7 @@ class ClientSessionProvider final : public replication::ISessionProvider {
 
   Result<replication::Assignment> assignServerOrSayWhy(replication::AssignmentFailure& why) override {
     bool answered = false;
+    const std::string sentTo = endpoint_ ? endpoint_() : std::string();
     Result<replication::Assignment> assigned = assignOnce(why, answered);
     if (assigned.ok() || !rediscover_) return assigned;
 
@@ -146,11 +166,21 @@ class ClientSessionProvider final : public replication::ISessionProvider {
     // timed out) often means the instance the client is pinned to has gone
     // away. Retrying the same endpoint could never recover from that, which is
     // exactly the shape of the bug re-discovery exists to fix.
-    logger_.log(core::LogLevel::Warn,
-                "assignServer got no answer; attempting endpoint re-discovery");
-    if (!rediscover_()) return assigned;
-    logger_.log(core::LogLevel::Info,
-                "re-discovered an endpoint; retrying assignment");
+    //
+    // The request path counts unanswered requests too (GraphQLClient's unreachable
+    // handler). When this assignment was the one that reached the count, the client
+    // re-discovered and moved before the outcome came back here: the retry goes where it
+    // moved, and the shared origin is not asked a second time.
+    if (endpoint_ && endpoint_() != sentTo) {
+      logger_.log(core::LogLevel::Info,
+                  "assignServer got no answer and the client has moved; retrying assignment");
+    } else {
+      logger_.log(core::LogLevel::Warn,
+                  "assignServer got no answer; attempting endpoint re-discovery");
+      if (!rediscover_()) return assigned;
+      logger_.log(core::LogLevel::Info,
+                  "re-discovered an endpoint; retrying assignment");
+    }
     why = replication::AssignmentFailure{};
     return assignOnce(why, answered);
   }
@@ -224,6 +254,7 @@ class ClientSessionProvider final : public replication::ISessionProvider {
   domains::PortalAPI& portal_;
   const core::ILogger& logger_;
   std::function<bool()> rediscover_;
+  std::function<std::string()> endpoint_;
 };
 
 struct GameplayRefreshPreparation {
@@ -540,6 +571,7 @@ CrowdyClient::CrowdyClient(ClientConfig config) : config_(std::move(config)) {
 /// FROM. Calling one then would touch a moved-from CrowdyClient. Rebinding on
 /// every move is the only thing that keeps them honest.
 void CrowdyClient::installSelfHandlers() {
+  if (self_) self_->store(this, std::memory_order_release);
   if (gql_) {
     gql_->setWrongDatacenterHandler(
         [this](const graphql::DatacenterMove& move) {
@@ -555,12 +587,49 @@ void CrowdyClient::installSelfHandlers() {
         config_.rediscoverAfterFailures,
         [this] { (void)rediscoverEndpoint(activeAppId()); });
   }
+  // THE REQUEST PATH'S OWN SIGNAL (0.96.0, cks-minecraft-mod MC-42).
+  //
+  // Until 0.96.0 only the subscription socket's repeated failures, a draining
+  // event and a failed realtime assignment re-discovered. A game server's
+  // per-player client has none of them: it only makes requests. On 2026-12-01
+  // an API instance was removed while app tokens named it, and every such
+  // client failed every request ("Could not resolve hostname") until its token
+  // could no longer be refreshed and the player was signed in again.
+  //
+  // The endpoint that stopped answering is named to the re-discovery, so an
+  // answer that sends the client back to it is not followed.
+  if (gql_) {
+    if (rediscover_ && rediscover_->hasCallback()) {
+      gql_->setUnreachableHandler(
+          config_.rediscoverAfterFailures,
+          [this](const graphql::UnreachableEndpoint& gone) {
+            core::defaultLogger().log(
+                core::LogLevel::Warn,
+                std::to_string(gone.failures) + " requests in a row did not reach " +
+                    serverText(gone.endpoint) + " (" + gone.lastError +
+                    "); re-discovering an endpoint");
+            (void)rediscoverEndpoint(activeAppId(), {gone.endpoint});
+          });
+    } else {
+      gql_->setUnreachableHandler(0, {});
+    }
+  }
 }
 
 graphql::RediscoveredEndpoint CrowdyClient::bootstrapRediscover(
     const std::string& appId) {
   graphql::RediscoveredEndpoint result;
-  if (appId.empty() || config_.discoveryUrl.empty()) return result;
+  if (config_.discoveryUrl.empty()) return result;
+  if (appId.empty()) {
+    // The shared origin is asked where an app is served. A client with no realtime
+    // connection and no ClientConfig::appId cannot say which, and until 0.96.0 it stayed
+    // on its endpoint without a word.
+    core::defaultLogger().log(
+        core::LogLevel::Warn,
+        "cannot re-discover: this client knows no app id; set ClientConfig::appId "
+        "(gameClientConfig() does) or connect replication first");
+    return result;
+  }
 
   // A SEPARATE client on the shared origin, not this one. Re-discovery runs
   // precisely when this client's endpoint has stopped answering, so asking it
@@ -568,7 +637,9 @@ graphql::RediscoveredEndpoint CrowdyClient::bootstrapRediscover(
   ClientConfig probe;
   probe.httpUrl = config_.discoveryUrl;
   probe.graphqlEndpoint = config_.graphqlEndpoint;
-  probe.timeoutMs = config_.timeoutMs;
+  probe.timeoutMs = config_.timeoutMs > 0 && config_.timeoutMs < kRediscoverProbeTimeoutMs
+                        ? config_.timeoutMs
+                        : kRediscoverProbeTimeoutMs;
   probe.maxResponseBytes = config_.maxResponseBytes;
   probe.transport = transport_;
   probe.crypto = crypto_;
@@ -622,26 +693,101 @@ graphql::SubscriptionHandle CrowdyClient::watchRealtimeControl(
 std::string CrowdyClient::activeAppId() const {
   // Derived from the live connection rather than stored, so it cannot disagree
   // with the app the client is actually playing.
-  if (!replication_) return {};
-  if (auto connection = replication_->activeConnection()) {
-    const std::int64_t appId = connection->snapshot().config.appId;
-    if (appId != 0) return std::to_string(appId);
+  if (replication_) {
+    if (auto connection = replication_->activeConnection()) {
+      const std::int64_t appId = connection->snapshot().config.appId;
+      if (appId != 0) return std::to_string(appId);
+    }
   }
-  return {};
+  // A client that only makes requests has no connection to derive it from
+  // (0.96.0): what its configuration says, or nothing.
+  return config_.appId;
 }
 
 bool CrowdyClient::rediscoverEndpoint(const std::string& appId) {
-  const graphql::RediscoveredEndpoint next = rediscover_->attempt(appId);
-  if (next.empty()) return false;
-  // Same-URL is not a move, and reporting one would let a caller believe it had
-  // recovered while sitting on the endpoint that just failed.
-  return moveToDatacenter(next.httpUrl.empty() ? config_.httpUrl : next.httpUrl,
-                          next.wsUrl);
+  return rediscoverFrom(appId, {}, false).moved;
+}
+
+RediscoverResult CrowdyClient::rediscoverEndpoint(
+    const std::string& appId, const std::vector<std::string>& unreachable) {
+  return rediscoverFrom(appId, unreachable, true);
+}
+
+RediscoverResult CrowdyClient::rediscoverFrom(
+    const std::string& appId, const std::vector<std::string>& unreachable,
+    bool currentCounts) {
+  const std::int64_t now = steadyNowMs();
+  for (const std::string& url : unreachable) unreachable_->remember(url, now);
+
+  RediscoverResult result;
+  const auto finish = [&](bool moved, bool nowhereElse) {
+    result.moved = moved;
+    result.nowhereElse = nowhereElse;
+    result.endpoint = gql_->endpoint();
+    const std::string shared = graphql::addressKey(config_.discoveryUrl);
+    result.onSharedOrigin = !shared.empty() && shared == graphql::addressKey(result.endpoint);
+    return result;
+  };
+
+  bool asked = false;
+  const graphql::RediscoveredEndpoint next = rediscover_->attempt(appId, &asked);
+  // Not asked: there is nobody to ask (nowhere else), or another caller is asking now.
+  if (!asked) return finish(false, !rediscover_->hasCallback());
+  // No answer, or one that names no API origin. A WebSocket-only answer never moved a
+  // client: HTTP staying behind would split one session over two instances.
+  if (next.httpUrl.empty()) return finish(false, true);
+
+  // The default probe was answered BY the shared origin, so whatever was remembered of it,
+  // it answers now. A callback of the caller's own (a re-mint) proves nothing about it.
+  if (!config_.rediscover) unreachable_->forget(config_.discoveryUrl);
+
+  const std::string current = gql_->endpoint();
+  const bool namesCurrent = graphql::addressKey(next.httpUrl) == graphql::addressKey(current);
+  const bool namesUnreachable = unreachable_->contains(next.httpUrl, now);
+  if (!namesUnreachable &&
+      !(namesCurrent && (currentCounts || unreachable_->contains(current, now)))) {
+    // Same-URL is not a move, and reporting one would let a caller believe it had
+    // recovered while sitting on the endpoint that just failed.
+    const bool moved = moveToDatacenter(next.httpUrl, next.wsUrl);
+    return finish(moved, !moved);
+  }
+
+  // THE ANSWER NAMES AN ADDRESS THIS CLIENT COULD NOT REACH (0.96.0).
+  //
+  // The shared origin names what it believes is serving. Measured with both
+  // instance names of a datacenter unreachable, re-discovery moved one client of
+  // 64, onto the other unreachable name; for the rest the answer was an address
+  // the client had just failed to reach, or the one it was on. Following such
+  // an answer is a move from one dead name to another, or no move at all.
+  //
+  // The shared origin itself is the address that by construction still answers
+  // (it has just answered this question), so it becomes the endpoint. The
+  // estate rule applies to it as to any move (moveToDatacenter).
+  const std::string& shared = config_.discoveryUrl;
+  const std::string sharedKey = graphql::addressKey(shared);
+  if (sharedKey.empty() || sharedKey == graphql::addressKey(current) ||
+      unreachable_->contains(shared, now)) {
+    core::defaultLogger().log(
+        core::LogLevel::Warn,
+        "re-discovery named " + serverText(next.httpUrl) +
+            ", which this client could not reach, and there is nowhere else to go; staying on " +
+            serverText(current));
+    return finish(false, true);
+  }
+  const bool moved = moveToDatacenter(shared, {});
+  core::defaultLogger().log(
+      core::LogLevel::Warn,
+      "re-discovery named " + serverText(next.httpUrl) + ", which this client could not reach; " +
+          (moved ? "using the shared origin " + serverText(shared)
+                 : "the shared origin " + serverText(shared) + " could not be moved to"));
+  return finish(moved, !moved);
 }
 
 bool CrowdyClient::moveToDatacenter(const std::string& httpUrl,
                                     const std::string& wsUrl) {
   if (httpUrl.empty()) return false;
+  // One move at a time; see moveMutex_.
+  std::lock_guard<std::recursive_mutex> moving(*moveMutex_);
   // A server may only send a client to its own estate. See estate.hpp: the
   // directive is authenticated, so this bounds what may be ASKED for.
   if (!graphql::isSameEstate(gql_->endpoint(), httpUrl)) return false;
@@ -672,7 +818,14 @@ bool CrowdyClient::moveToDatacenter(const std::string& httpUrl,
   return true;
 }
 
-CrowdyClient::~CrowdyClient() { close(); }
+CrowdyClient::~CrowdyClient() {
+  close();
+  // A connection the caller still holds finds no client to re-discover through. Only when
+  // the slot is still this client's: a moved-from client's was handed on.
+  if (self_ && self_->load(std::memory_order_acquire) == this) {
+    self_->store(nullptr, std::memory_order_release);
+  }
+}
 
 CrowdyClient::CrowdyClient(CrowdyClient&& other) noexcept {
   *this = std::move(other);
@@ -680,6 +833,9 @@ CrowdyClient::CrowdyClient(CrowdyClient&& other) noexcept {
 CrowdyClient& CrowdyClient::operator=(CrowdyClient&& other) noexcept {
   if (this == &other) return *this;
   close();
+  // What this client held before is gone: a connection of it that a caller kept must not
+  // re-discover through the client that takes its place.
+  if (self_) self_->store(nullptr, std::memory_order_release);
 
   config_ = std::move(other.config_);
   crypto_ = other.crypto_;
@@ -688,6 +844,9 @@ CrowdyClient& CrowdyClient::operator=(CrowdyClient&& other) noexcept {
   dispatcher_ = std::move(other.dispatcher_);
   gql_ = std::move(other.gql_);
   rediscover_ = std::move(other.rediscover_);
+  unreachable_ = std::move(other.unreachable_);
+  moveMutex_ = std::move(other.moveMutex_);
+  self_ = std::move(other.self_);
   fallbackAsyncTransport_ =
       std::move(other.fallbackAsyncTransport_);
   websocketEndpoint_ = std::move(other.websocketEndpoint_);
@@ -732,9 +891,17 @@ domains::FleetSessionsAPI& CrowdyClient::fleetSessions() { return admin_->fleetS
 
 replication::ReplicationClient& CrowdyClient::replication() {
   if (!replication_) {
+    // Through self_, never `this`: the provider lives in the replication client and its
+    // connections, which a move of this CrowdyClient carries along and which a caller's
+    // shared_ptr<Connection> can keep past the client. Until 0.96.0 the callback captured
+    // `this`, so a reassignment after a move called into the moved-from client.
     auto provider = std::make_shared<ClientSessionProvider>(
         *serverStatus_, *portal_, core::defaultLogger(),
-        [this] { return rediscoverEndpoint(activeAppId()); });
+        [self = self_] {
+          CrowdyClient* client = self->load(std::memory_order_acquire);
+          return client != nullptr && client->rediscoverEndpoint(client->activeAppId());
+        },
+        [gql = gql_] { return gql->endpoint(); });
     replication_ = std::make_unique<replication::ReplicationClient>(
         std::move(provider), *crypto_);
   }

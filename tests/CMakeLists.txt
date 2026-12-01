@@ -55,6 +55,12 @@ add_executable(rediscover_test rediscover_test.cpp)
 target_link_libraries(rediscover_test PRIVATE crowdy_graphql Threads::Threads)
 add_test(NAME rediscover_test COMMAND rediscover_test)
 
+# A client that only makes requests re-discovers when they stop reaching its endpoint
+# (0.96.0), on a transport that answers by URL.
+add_executable(request_rediscover_test request_rediscover_test.cpp)
+target_link_libraries(request_rediscover_test PRIVATE crowdy Threads::Threads)
+add_test(NAME request_rediscover_test COMMAND request_rediscover_test)
+
 add_executable(default_origin_test default_origin_test.cpp)
 target_link_libraries(default_origin_test PRIVATE crowdy)
 add_test(NAME default_origin_test COMMAND default_origin_test)

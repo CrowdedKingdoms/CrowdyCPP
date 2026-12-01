@@ -26,17 +26,19 @@ and each is a change below.
 What changed:
 
 - **A refused assignment is not asked again at once (MC-31).** When `serverWithLeastClients` failed for any
-  reason, the client re-discovered and, if that moved it, asked for a server again immediately. Measured against
-  an Application API answer of `PLATFORM_BUSY` with `retryAfterMs` 1300: the client asked the shared origin 1 ms
-  later and asked for a server again 174 to 199 ms after the refusal. Now the client re-discovers and retries
+  reason, the client re-discovered and, if that moved it, asked for a server again immediately. Measured with a
+  pass-through that answered `serverWithLeastClients` with the Application API's busy answer (`PLATFORM_BUSY`,
+  `retryAfterMs` 1300): the client asked the shared origin 1 ms later and asked for a server again 174 to 199 ms
+  after the refusal. Now the client re-discovers and retries
   once only when the assignment got no answer at all (a network failure or a timeout). An answer is returned
   as it is: `PLATFORM_BUSY` with its wait, any other refusal code, an HTTP status, or an answer that names no
   server. `GameSession::failure` and `Connection::lastAssignmentFailure()` carry the code and `retryAfterMs`,
   as since 0.95.0. A `WRONG_DATACENTER` answer is still followed inside the request, before you see an outcome.
 - **Requests that get no answer start a re-discovery (MC-42).** The client counts requests in a row that did
   not reach its endpoint: a GraphQL request that ends in a network failure or a timeout, and a REST call
-  (`getOutcome`, `getAsync`) that ends in a transport failure other than a cancellation or an oversized body. Any answer starts the count again, whatever its
-  HTTP status or its GraphQL errors. A cancelled request counts for nothing either way. At
+  (`getOutcome`, `getAsync`) that ends in a transport failure other than a cancellation or an oversized body.
+  Any answer starts the count again, whatever its HTTP status or its GraphQL errors. A cancelled request counts
+  for nothing either way. At
   `ClientConfig::rediscoverAfterFailures` (3 by default, the number the subscription socket already used) the
   client asks the shared origin where its app is served and moves there: its requests, its subscription socket,
   and its next realtime-server assignment. The request that failed is not sent again, because a mutation that
@@ -72,9 +74,9 @@ What changed:
   nothing accepts the connection, the TLS handshake fails, or the time runs out before the connection is made)
   frees the handle it used and every idle one, so the next call resolves and connects from nothing. When a
   server closes a kept connection after it read a request and before it sent any of an answer, libcurl sends
-  that request once more on a new connection. A server that closed an idle connection never saw the request, so
-  this is the usual case and it is invisible. A server that dies between applying a mutation and answering it
-  can now receive that mutation twice.
+  that request once more on a new connection. In the usual case the server closed an idle connection and never
+  saw the request, so the resend is the only copy it receives. A server that dies between applying a mutation
+  and answering it can now receive that mutation twice.
 - **The re-discovery probe waits 10 seconds at most**, or the client's own timeout when that is shorter. It now
   runs on the thread of a request that has just failed, before that request's result is returned or delivered.
 - **A moved `CrowdyClient` keeps working with its connection.** The realtime connection's re-discovery callback

@@ -148,10 +148,11 @@ class ClientSessionProvider final : public replication::ISessionProvider {
     // AN ANSWERED REFUSAL IS RETURNED AS IT IS (0.96.0, cks-minecraft-mod MC-31).
     //
     // Until 0.96.0 every failed assignment re-discovered and, when that moved
-    // the client, asked again at once. Measured against the Application API's
-    // busy answer (PLATFORM_BUSY, retryAfterMs 1300): gameClientBootstrap left
-    // 1 ms later and serverWithLeastClients again 174 to 199 ms after the busy
-    // answer, 1.1 s before the API had said to come back. A wave of joins told
+    // the client, asked again at once. Measured with a pass-through that
+    // answered with the Application API's busy body (PLATFORM_BUSY,
+    // retryAfterMs 1300): gameClientBootstrap left 1 ms later and
+    // serverWithLeastClients again 174 to 199 ms after the busy answer, 1.1 s
+    // before the API had said to come back. A wave of joins told
     // to wait came straight back, through the shared origin and onto whichever
     // instance it named.
     //

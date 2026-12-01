@@ -431,6 +431,46 @@ void testTheEstateRuleHolds() {
   CHECK_EQ(http->lastUrl(), kOne + "/graphql");
 }
 
+void testTheSwitchKeepsAClientWhereItIs() {
+  // ClientConfig::followRefreshAddress false (CrowdyJS's followRefreshAddress: false): a
+  // refresh installs its token and moves nothing, on every refresh path.
+  auto http = std::make_shared<RefreshHttp>();
+  http->answer(kTwo, "wss://ck-va-2.game.invalid");
+  ClientConfig base;
+  base.transport = http;
+  base.followRefreshAddress = false;
+  CrowdyClient client(gameClientConfig(playerToken(), base));
+  CHECK(client.portal().adoptAppToken(playerToken()).ok());
+  CHECK(!client.config().followRefreshAddress);
+
+  CHECK_EQ(refresh(client).token, kNewToken);
+  CHECK_EQ(client.getToken(), kNewToken);
+  CHECK_EQ(client.graphqlClient().endpoint(), kOne + "/graphql");
+  const GameplayTokenRefreshResult rotated = client.refreshGameplayToken();
+  CHECK(rotated.ok());
+  CHECK_EQ(client.graphqlClient().endpoint(), kOne + "/graphql");
+  bool done = false;
+  client.refreshGameplayTokenAsync([&](GameplayTokenRefreshResult result) { done = result.ok(); });
+  client.poll();
+  CHECK(done);
+  CHECK_EQ(client.graphqlClient().endpoint(), kOne + "/graphql");
+  CHECK_EQ(client.websocketEndpoint(), std::string("wss://ck-va-1.game.invalid/graphql"));
+  CHECK(ask(client));
+  CHECK_EQ(http->lastUrl(), kOne + "/graphql");
+
+  // The switch survives a move of the client, and it does not stop a call the caller makes.
+  CrowdyClient moved(std::move(client));
+  (void)refresh(moved);
+  CHECK_EQ(moved.graphqlClient().endpoint(), kOne + "/graphql");
+  domains::AppTokenResponse answer;
+  answer.applicationApiUrl = kTwo;
+  CHECK(moved.followRefreshAddress(answer));
+  CHECK_EQ(moved.graphqlClient().endpoint(), kTwo + "/graphql");
+
+  // The default is to follow.
+  CHECK(ClientConfig{}.followRefreshAddress);
+}
+
 void testABarePortalTellsItsOwnHandler() {
   // A PortalAPI over a bare GraphQLClient has no CrowdyClient to move: the caller sets a
   // handler and moves what it owns.
@@ -473,6 +513,7 @@ int main() {
   testAnAddressTheClientCouldNotReachIsNotFollowed();
   testAClientOnTheSharedOriginGoesBackToAnInstance();
   testTheEstateRuleHolds();
+  testTheSwitchKeepsAClientWhereItIs();
   testABarePortalTellsItsOwnHandler();
   std::puts("refresh_address_test OK");
   return 0;

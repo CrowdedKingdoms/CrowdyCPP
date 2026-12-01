@@ -103,6 +103,14 @@ struct ClientConfig {
   /// or below switches both off.
   int rediscoverAfterFailures =
       graphql::RediscoverCoordinator::kDefaultAfterFailures;
+  /// Whether the client uses the address a token refresh answers (default true; 0.96.0,
+  /// CrowdyJS's `followRefreshAddress`). From Application API v2.95.1 a refresh is answered
+  /// with the address of the instance that answered it while that instance stays in
+  /// service, so the address changes only when the instance is leaving or the client
+  /// called through the shared origin. Set false to stay on the endpoint you configured:
+  /// the refresh then installs its token and moves nothing. A call of your own to
+  /// CrowdyClient::followRefreshAddress still follows.
+  bool followRefreshAddress = true;
   /// The app this client plays, as a decimal string (AppTokenResponse::appId); empty when it
   /// plays none (an identity client). 0.96.0, cks-minecraft-mod MC-42.
   ///
@@ -427,8 +435,9 @@ class CrowdyClient {
   /// Use the address a token refresh answered (0.96.0, Application API v2.95.1). Called
   /// by the client itself after every refresh that installs its token: portal().refresh()
   /// and refreshAsync(), refreshGameplayToken() and its async twin, and the realtime
-  /// connection's own refresh. Call it yourself only for an answer you obtained by a path
-  /// of your own. Returns whether the client's requests moved.
+  /// connection's own refresh, unless ClientConfig::followRefreshAddress is false. Call
+  /// it yourself only for an answer you obtained by a path of your own (the switch does
+  /// not stop a call you make). Returns whether the client's requests moved.
   ///
   /// An Application API instance answers a refresh with its own address while it stays
   /// in service, and with another instance's when it is about to be removed. So the

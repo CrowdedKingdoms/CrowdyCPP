@@ -118,11 +118,6 @@ std::string named(std::string_view url) {
   return key.empty() ? std::string("an address that does not parse") : serverText(key, 255);
 }
 
-/// The longest the re-discovery probe waits for the shared origin. Since 0.96.0 it runs on
-/// the thread of a request that has just failed, which has already waited its own timeout;
-/// the question is one small query, and the shared origin either answers it quickly or is
-/// in no state to say where to go. CrowdyPy's probe waits the same 10 s.
-constexpr long kRediscoverProbeTimeoutMs = 10'000;
 
 /// Bridges the replication client to this CrowdyClient's GraphQL client:
 /// serverWithLeastClients for assignment, refreshAppToken (current app token as
@@ -593,7 +588,9 @@ void CrowdyClient::installSelfHandlers() {
   // Through self_: refreshAsync()'s completion keeps the handler past this client.
   if (portal_ && self_) {
     portal_->setRefreshedHandler([self = self_](const domains::AppTokenResponse& token) {
-      if (CrowdyClient* client = self->load(std::memory_order_acquire)) {
+      CrowdyClient* client = self->load(std::memory_order_acquire);
+      // ClientConfig::followRefreshAddress false: the token is installed and nothing moves.
+      if (client && client->config_.followRefreshAddress) {
         (void)client->followRefreshAddress(token);
       }
     });
@@ -677,9 +674,9 @@ graphql::RediscoveredEndpoint CrowdyClient::bootstrapRediscover(
   ClientConfig probe;
   probe.httpUrl = config_.discoveryUrl;
   probe.graphqlEndpoint = config_.graphqlEndpoint;
-  probe.timeoutMs = config_.timeoutMs > 0 && config_.timeoutMs < kRediscoverProbeTimeoutMs
+  probe.timeoutMs = config_.timeoutMs > 0 && config_.timeoutMs < graphql::kRediscoverProbeTimeoutMs
                         ? config_.timeoutMs
-                        : kRediscoverProbeTimeoutMs;
+                        : graphql::kRediscoverProbeTimeoutMs;
   probe.maxResponseBytes = config_.maxResponseBytes;
   probe.transport = transport_;
   probe.crypto = crypto_;
@@ -1198,7 +1195,9 @@ GameplayTokenRefreshResult CrowdyClient::refreshGameplayToken() {
 #endif
   return installGameplayRefresh(
       std::move(preparation), auth_, std::move(token),
-      [this](const domains::AppTokenResponse& answer) { (void)followRefreshAddress(answer); });
+      [this](const domains::AppTokenResponse& answer) {
+        if (config_.followRefreshAddress) (void)followRefreshAddress(answer);
+      });
 }
 
 void CrowdyClient::refreshGameplayTokenAsync(
@@ -1234,7 +1233,8 @@ void CrowdyClient::refreshGameplayTokenAsync(
       (*sharedCallback)(installGameplayRefresh(
           std::move(*sharedPreparation), auth, std::move(token),
           [self](const domains::AppTokenResponse& answer) {
-            if (CrowdyClient* client = self->load(std::memory_order_acquire)) {
+            CrowdyClient* client = self->load(std::memory_order_acquire);
+            if (client && client->config_.followRefreshAddress) {
               (void)client->followRefreshAddress(answer);
             }
           }));

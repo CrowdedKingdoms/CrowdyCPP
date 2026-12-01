@@ -21,6 +21,14 @@
 /// Mirrors CrowdyJS src/rediscover.ts and src/bootstrap-rediscover.ts.
 namespace crowdy::graphql {
 
+/// The longest the default re-discovery question waits for the shared origin, in
+/// milliseconds (0.96.0; CrowdyJS's REDISCOVER_PROBE_TIMEOUT_MS, CrowdyPy's the same), or
+/// the client's own timeout when that is shorter. It runs on the thread of a request that
+/// has just failed, which has already waited its own timeout; the question is one small
+/// query, and the shared origin either answers it quickly or is in no state to say where
+/// to go.
+inline constexpr long kRediscoverProbeTimeoutMs = 10'000;
+
 /// A re-discovery answer. Empty fields mean "no answer", not "clear the URL".
 struct RediscoveredEndpoint {
   std::string httpUrl;

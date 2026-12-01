@@ -2,12 +2,16 @@
 // Both SDKs bound endpoint moves the same way or one of them can be walked
 // somewhere the other cannot, and that difference would only ever show up in
 // production, on whichever SDK is more permissive.
+#include <string>
+
 #include "crowdy/graphql/auth_state.hpp"
 #include "crowdy/graphql/estate.hpp"
 #include "test_util.hpp"
 
 using crowdy::graphql::estateHostname;
 using crowdy::graphql::isSameEstate;
+using crowdy::graphql::mayFollow;
+using crowdy::graphql::whyNotFollow;
 
 namespace {
 
@@ -119,9 +123,130 @@ void testTokenPathsKeepTheTwoCredentialsApart() {
   CHECK_EQ(escaped.find('\\'), std::string::npos);
 }
 
+// 0.96.0: the one rule for an address a server names (whyNotFollow). The security reviews of
+// CrowdyJS and CrowdyPy found two gaps in the same-estate rule once a client began to send a
+// player's bearer token to an address a server answer names: a move from https to http, and
+// two IP literals counted as one estate. Each case below is a move the rule refuses or
+// allows on purpose.
+const char* const kOn = "https://ck-va-1.prod.crowdedkingdoms.com/graphql";
+
+std::string why(const char* current, const char* candidate) {
+  return whyNotFollow(current, candidate).value_or("");
+}
+
+void testNoSchemeDowngrade() {
+  // On https or wss, an http or ws address is not followed: the token would go in the clear.
+  CHECK_EQ(why(kOn, "http://ck-va-2.prod.crowdedkingdoms.com"),
+           std::string("it is not https or wss, and the endpoint in use is"));
+  CHECK(!mayFollow(kOn, "ws://ck-va-2.prod.crowdedkingdoms.com"));
+  CHECK(!mayFollow("wss://ck-va-1.prod.crowdedkingdoms.com/graphql", "http://ck-va-2.prod.crowdedkingdoms.com"));
+  CHECK(!mayFollow("wss://ck-va-1.prod.crowdedkingdoms.com/graphql", "ws://ck-va-2.prod.crowdedkingdoms.com"));
+  // The same host is no exception.
+  CHECK(!mayFollow(kOn, "http://ck-va-1.prod.crowdedkingdoms.com"));
+  CHECK(!mayFollow("HTTPS://ck-va-1.prod.crowdedkingdoms.com", "HTTP://ck-va-2.prod.crowdedkingdoms.com"));
+  // Secure to secure, and up from plain, are followed.
+  CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com"));
+  CHECK(mayFollow(kOn, "wss://ck-va-2.prod.crowdedkingdoms.com/graphql"));
+  CHECK(mayFollow("http://ck-va-1.prod.crowdedkingdoms.com", "https://ck-va-2.prod.crowdedkingdoms.com"));
+  // http to http stays allowed: local development.
+  CHECK(mayFollow("http://localhost:3000/graphql", "http://localhost:3001"));
+  CHECK(mayFollow("http://localhost:3000/graphql", "ws://localhost:3000/graphql"));
+  CHECK(mayFollow("http://api.dev.example.test", "http://api-2.dev.example.test"));
+  // Only http, https, ws and wss are addresses at all.
+  CHECK_EQ(why(kOn, "ftp://ck-va-2.prod.crowdedkingdoms.com"),
+           std::string("it is not an http or WebSocket address"));
+  CHECK(!mayFollow(kOn, "file:///etc/passwd"));
+  CHECK(!mayFollow(kOn, "javascript://ck-va-2.prod.crowdedkingdoms.com/%0aalert(1)"));
+}
+
+void testAnIpLiteralIsFollowedOnlyToItself() {
+  // "The last two labels" of these are both `3.4`: two machines, never one estate.
+  CHECK(!isSameEstate("https://1.2.3.4", "https://5.6.3.4"));
+  CHECK_EQ(why("https://1.2.3.4/graphql", "https://5.6.3.4"),
+           std::string("it is another host, and an IP address is followed only to itself"));
+  CHECK(!mayFollow("https://203.0.113.1", "https://192.168.113.1"));
+  CHECK(!mayFollow("http://127.0.0.1:3000", "http://10.0.0.1:3000"));
+  // The same address is the same host, on any port.
+  CHECK(mayFollow("https://1.2.3.4/graphql", "https://1.2.3.4"));
+  CHECK(mayFollow("http://127.0.0.1:3000/graphql", "http://127.0.0.1:3001"));
+  // A name and an address are never one estate, whichever the client is on.
+  CHECK(!mayFollow(kOn, "https://203.0.113.7"));
+  CHECK(!mayFollow("https://203.0.113.7", "https://ck-va-2.prod.crowdedkingdoms.com"));
+  CHECK(!mayFollow("https://a.3.4", "https://5.6.3.4"));
+  // Bracketed IPv6.
+  CHECK(!mayFollow("https://[2001:db8::1]/graphql", "https://[2001:db8::2]"));
+  CHECK(mayFollow("https://[2001:db8::1]/graphql", "https://[2001:db8::1]:8443"));
+  CHECK(!mayFollow(kOn, "https://[2001:db8::1]"));
+  // The other spellings a resolver reads as an IPv4 address: each has a numeric last label.
+  CHECK(!mayFollow("https://1.2.3.4", "https://0x5.0x6.3.4"));
+  CHECK(!mayFollow("https://10.1", "https://172.16.10.1"));
+  CHECK(!mayFollow("https://16909060", "https://84281096"));
+  CHECK(!mayFollow("https://1.2.3.0x4", "https://5.6.3.0x4"));
+  // A name that merely contains digits is still a name.
+  CHECK(mayFollow("https://ck-va-1.prod.crowdedkingdoms.com", "https://10.prod.crowdedkingdoms.com"));
+  CHECK(mayFollow("https://ck1.example4.com", "https://ck2.example4.com"));
+}
+
+void testLookAlikesStayRefused() {
+  const std::string outside = "it is outside this client's estate";
+  // A name that ends with the estate's letters is another registration.
+  CHECK_EQ(why(kOn, "https://evil-crowdedkingdoms.com"), outside);
+  CHECK_EQ(why(kOn, "https://ck.evil-crowdedkingdoms.com/graphql"), outside);
+  CHECK_EQ(why(kOn, "https://crowdedkingdoms.com.evil.tld"), outside);
+  CHECK_EQ(why(kOn, "https://ck.prod.crowdedkingdoms.com.evil.tld/graphql"), outside);
+  CHECK_EQ(why(kOn, "https://crowdedkingdoms.co"), outside);
+  CHECK_EQ(why(kOn, "https://xcrowdedkingdoms.com"), outside);
+  // Userinfo that spells the estate: the host is what follows the last '@'. A server-named
+  // address with userinfo is refused whatever its host, since HTTP stacks read such URLs
+  // differently.
+  CHECK(!mayFollow(kOn, "https://ck.crowdedkingdoms.com@evil.tld"));
+  CHECK(!mayFollow(kOn, "https://ck.crowdedkingdoms.com:443@evil.tld/graphql"));
+  CHECK(!mayFollow(kOn, "https://evil.tld@ck.crowdedkingdoms.com@evil.tld"));
+  CHECK(!isSameEstate(kOn, "https://ck.crowdedkingdoms.com@evil.tld"));
+  CHECK(!isSameEstate(kOn, "https://a@ck.crowdedkingdoms.com@evil.tld"));
+  CHECK_EQ(why(kOn, "https://user:secret@ck-va-2.prod.crowdedkingdoms.com"),
+           std::string("it carries credentials"));
+  CHECK_EQ(estateHostname("https://a@b@ck.example.com/x").value_or(""), std::string("ck.example.com"));
+  // A backslash, which some stacks read as a slash, and anything that is not printable.
+  CHECK_EQ(why(kOn, "https://evil.tld\\@ck.crowdedkingdoms.com"), std::string("it carries credentials"));
+  CHECK_EQ(why(kOn, "https://evil.tld\\.ck.crowdedkingdoms.com"),
+           std::string("it has a character no address has"));
+  CHECK(!mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com/ graphql"));
+  CHECK(!mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com\r\nHost: evil.tld"));
+  CHECK(!mayFollow(kOn, "https://evil.tld\t.crowdedkingdoms.com"));
+  // A trailing dot. `ck.crowdedkingdoms.com.` is refused from the name without it, and two
+  // names with trailing dots (whose "last two labels" are both `com.`) are not one estate.
+  CHECK(!mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com."));
+  CHECK(!mayFollow(kOn, "https://evil.com."));
+  CHECK(!isSameEstate("https://ck.crowdedkingdoms.com.", "https://evil.com."));
+  CHECK(!isSameEstate("https://ck.crowdedkingdoms.com.", "https://ck-2.crowdedkingdoms.com."));
+  CHECK(isSameEstate("https://ck.crowdedkingdoms.com.", "https://ck.crowdedkingdoms.com./graphql"));
+  CHECK(!mayFollow(kOn, "https://ck..crowdedkingdoms.com"));
+  CHECK(!mayFollow(kOn, "https://.crowdedkingdoms.com"));
+  // Upper case changes nothing either way: the look-alike is refused, the estate is followed.
+  CHECK_EQ(why(kOn, "HTTPS://EVIL-CROWDEDKINGDOMS.COM"), outside);
+  CHECK_EQ(why(kOn, "https://CROWDEDKINGDOMS.COM.EVIL.TLD"), outside);
+  CHECK(mayFollow(kOn, "HTTPS://CK-VA-2.PROD.CROWDEDKINGDOMS.COM/graphql"));
+  CHECK(mayFollow("HTTPS://CK-VA-1.PROD.CROWDEDKINGDOMS.COM", "wss://ck-va-2.prod.CrowdedKingdoms.com"));
+  // What will not parse is refused, and said apart for each side.
+  CHECK_EQ(why(kOn, "ck-va-2.prod.crowdedkingdoms.com"), std::string("it is not an absolute URL"));
+  CHECK_EQ(why(kOn, ""), std::string("it is not an absolute URL"));
+  CHECK_EQ(why(kOn, "https://"), std::string("it is not an absolute URL"));
+  CHECK_EQ(why("ck-va-1.prod.crowdedkingdoms.com", "https://ck-va-2.prod.crowdedkingdoms.com"),
+           std::string("the endpoint in use is not an absolute URL"));
+  // And the moves the platform makes are all followed.
+  CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com"));
+  CHECK(mayFollow(kOn, "https://ck.prod.crowdedkingdoms.com"));
+  CHECK(mayFollow(kOn, "wss://ck-va-2.prod.crowdedkingdoms.com/graphql"));
+  CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com:8443/graphql?x=1"));
+}
+
 }  // namespace
 
 int main() {
+  testNoSchemeDowngrade();
+  testAnIpLiteralIsFollowedOnlyToItself();
+  testLookAlikesStayRefused();
   testTokenPathsKeepTheTwoCredentialsApart();
   testAcceptsSiblingInstanceInSameEstate();
   testAcceptsSharedLoadBalancer();

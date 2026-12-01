@@ -60,6 +60,9 @@ class KeepAliveHttp {
   /// The reply body, and a Set-Cookie value to send with it (none when empty).
   std::string body = R"({"data":{"ok":true}})";
   std::string setCookie;
+  /// Answer with this status and a Location header instead of 200 (0: answer 200).
+  int redirectStatus = 0;
+  std::string location;
   /// Wait this long before answering.
   std::atomic<int> delayMs{0};
   /// Close each connection after its reply, without a `Connection: close` to say so.
@@ -161,7 +164,11 @@ class KeepAliveHttp {
         ::shutdown(c, SHUT_RDWR);
         return;
       }
-      std::string reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
+      std::string reply = redirectStatus == 0
+                              ? std::string("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+                              : "HTTP/1.1 " + std::to_string(redirectStatus) +
+                                    " Redirect\r\nLocation: " + location +
+                                    "\r\nContent-Type: application/json\r\n";
       if (!setCookie.empty()) reply += "Set-Cookie: " + setCookie + "\r\n";
       reply += "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
       std::size_t sent = 0;
@@ -488,6 +495,48 @@ void testThePoolIsBounded() {
   CHECK_EQ(server.accepted(), 16);
 }
 
+// 0.96.0: no redirect is followed. A request carries the player's bearer token and, for a
+// sign-in, a password in its body. Until now the transport followed up to five redirects to
+// any http or https host: a 307 or 308 sent the body there on every libcurl, and the
+// Authorization header before libcurl 7.58.0 (another host) and 7.83.0 (another port or
+// scheme of the same host). The re-discovery probe is such a request. The proof is the
+// second server's own record: it was sent nothing.
+void testNoRedirectIsFollowed() {
+  auto curl = makeCurlTransport();
+  for (const int status : {301, 302, 303, 307, 308}) {
+    KeepAliveHttp elsewhere;
+    KeepAliveHttp first;
+    first.redirectStatus = status;
+    first.location = elsewhere.url();
+    HttpRequest request = post(first.url());
+    request.body = R"({"query":"mutation { login(password: \"correct-horse\") }"})";
+    request.headers.emplace_back("Authorization", "Bearer a-players-token");
+    const HttpOutcome out = curl->sendOutcome(request);
+    // The redirect is the answer: its status, to the caller, and nothing sent on.
+    CHECK(out.status.ok());
+    CHECK_EQ(out.response.status, status);
+    CHECK_EQ(first.requests().size(), std::size_t{1});
+    CHECK_EQ(elsewhere.accepted(), 0);
+    CHECK(elsewhere.requests().empty());
+
+    // A GET, as the REST route sends, the same.
+    HttpRequest get;
+    get.url = first.url();
+    get.method = "GET";
+    get.timeoutMs = 5000;
+    get.headers.emplace_back("Authorization", "Bearer a-players-token");
+    CHECK_EQ(curl->sendOutcome(get).response.status, status);
+    CHECK_EQ(elsewhere.accepted(), 0);
+  }
+  // A redirect to the same server's own address is not followed either: one rule, no
+  // case to get wrong.
+  KeepAliveHttp self;
+  self.redirectStatus = 307;
+  self.location = self.url();
+  CHECK_EQ(curl->sendOutcome(post(self.url())).response.status, 307);
+  CHECK_EQ(self.requests().size(), std::size_t{1});
+}
+
 void testManyThreadsShareOneTransport() {
   // The transport is called from many threads: every call is answered, with its own body.
   auto curl = makeCurlTransport();
@@ -528,6 +577,7 @@ int main() {
   testTheLimitsHoldOnAKeptHandle();
   testACallThatDoesNotReachDropsWhatWasKept();
   testThePoolIsBounded();
+  testNoRedirectIsFollowed();
   testManyThreadsShareOneTransport();
   std::puts("http_curl_reuse_test OK");
   return 0;

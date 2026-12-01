@@ -16,6 +16,12 @@
 /// engine HTTP module) by implementing IHttpTransport.
 ///
 /// Transports must be safe to call from multiple threads.
+///
+/// A transport must not follow an HTTP redirect (0.96.0): return the 3xx as the response
+/// it is. A request carries the player's bearer token and, for a sign-in, a password in
+/// its body, and a redirect would send them to wherever a Location header says. The
+/// default transport follows none. An engine's HTTP stack that follows redirects by
+/// default has a switch for it; turn it off for the transport you inject.
 namespace crowdy::graphql {
 
 /// The largest response body a client accepts by default (0.85.0): 128 MiB, well above

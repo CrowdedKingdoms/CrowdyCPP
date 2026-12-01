@@ -30,7 +30,21 @@ std::size_t writeCallback(char* data, std::size_t size, std::size_t nmemb, void*
   return n;
 }
 
-/// Requests and redirects use http or https only, and a redirect from https stays on it.
+/// Requests use http or https only, and no redirect is followed.
+///
+/// NO REDIRECT IS FOLLOWED (0.96.0). Until 0.96.0 the transport followed up to five
+/// redirects, to any http or https host (from https, to any https host). Every request
+/// carries the player's bearer token and a GraphQL body, which for a sign-in holds a
+/// password. A 307 or 308 sends the same body to wherever Location says, on every libcurl;
+/// the Authorization header went along to another host before libcurl 7.58.0 and to another
+/// port or scheme of the same host before 7.83.0. The re-discovery probe is such a request:
+/// it carries the bearer to the shared origin, and whatever answered there could send it
+/// on. An Application API endpoint does not redirect, and a client is moved by a
+/// WRONG_DATACENTER answer, a re-discovery or a refresh, each of which is held to
+/// graphql::whyNotFollow. A 3xx is returned to the caller as the status it is.
+///
+/// The redirect protocols are still limited, so that a build that turned redirects back on
+/// by mistake could not leave http and https.
 void limitProtocols(CURL* curl, const std::string& url) {
   const bool secure = url.rfind("https://", 0) == 0;
 #if LIBCURL_VERSION_NUM >= 0x075500  // 7.85.0
@@ -41,7 +55,7 @@ void limitProtocols(CURL* curl, const std::string& url) {
   curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS,
                    static_cast<long>(secure ? CURLPROTO_HTTPS : (CURLPROTO_HTTP | CURLPROTO_HTTPS)));
 #endif
-  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 }
 
 /// libcurl calls this about once a second even while the transfer is idle, so a
@@ -220,7 +234,6 @@ class CurlTransport final : public IHttpTransport {
     // Refused before the body is read when the server declares a larger one.
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.max));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, request.timeoutMs);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     limitProtocols(curl, request.url);
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");  // enable the cookie engine
     curl_easy_setopt(curl, CURLOPT_SHARE, share_);

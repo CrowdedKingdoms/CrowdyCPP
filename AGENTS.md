@@ -799,6 +799,34 @@ API v2.90.0, realtime servers v0.51.0 and ck-exec 0.26.1 on every tier that day)
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.95`),
   a CODEOWNERS path, as every minor bump does.
 
+## libcurl WebSockets on Windows (0.95.1)
+
+`src/graphql/websocket_curl.cpp` includes `curl/curl.h`, which includes `windows.h`
+on MSVC. `crowdy_websocket_curl` defines `NOMINMAX`, the file defines it again
+before that include, and `src/graphql/curl_windows.hpp` (after `<limits>`)
+undefines `min` and `max`, because MSVC's `<limits>` restores them. The queued-byte
+cap calls `(std::numeric_limits<std::size_t>::max)()`. `tests/windows_curl_max_test.cpp`
+compiles that shape with the macros defined; `tests/parity/windows-curl-websocket.test.mjs`
+holds the include order. A `#error` in the cpp fires if the macros are still defined.
+
+The configure probe is `try_run`, not `check_cxx_source_runs`. A result of
+`FAILED_TO_RUN` (Windows: the debug `libcurl-d.dll` is not on `PATH`, so
+`CreateProcess` fails) or exit 127 (the dynamic linker could not load a shared
+library) is inconclusive: `cmake/CrowdyCurlWebSockets.cmake` keeps the transport
+and CMake warns. Exit 0 builds it. Any other exit after a successful compile
+means libcurl did not advertise `ws` and `wss`, and the transport stays out.
+A probe that fails to compile also leaves it out. On Windows, configure prepends
+the libcurl DLL directories it can see (an import library in `lib/` contributes
+the sibling `bin/`, including `debug/bin`) to `PATH` for the probe only, then
+restores `PATH`. The factory still checks `ws` and `wss` at run time.
+`tests/curl_ws_probe_result.cmake` is the decision table (`ctest -R curl_ws_probe_result`).
+
+Do not switch this probe back to `check_cxx_source_runs`. That macro stores
+`FAILED_TO_RUN` as a failed test, the transport disappears, and every
+`ExecConnection` then fails `NotConnected` ("no WebSocket transport"). The
+symbols check (`curl_ws_recv` / `curl_ws_send`, libcurl 8.13+) stays a compile
+check; only the protocol advertisement is a run check.
+
 ## Writing tests against `graphql::Json`
 
 Index arrays with `at(i)`. `json[0]` is now a compile error: `operator[]` takes

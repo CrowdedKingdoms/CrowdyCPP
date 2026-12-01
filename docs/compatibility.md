@@ -1,11 +1,13 @@
 # SDK and Game API compatibility
 
-CrowdyCPP 0.95.0 passes the strict portable-parity gate against CrowdyJS
+CrowdyCPP 0.95.1 passes the strict portable-parity gate against CrowdyJS
 **18.41.0**. The gate pins CrowdyJS commit
 `238850273b7a09b21dba409b44d12f102ebeaec3` (`dev/v18.41.0`; `crowdyjsParityTarget` in
 `package.json`); see [`parity-matrix.md`](parity-matrix.md) for the generated
 method-by-method evidence. Native equivalents and browser exclusions remain
 intentional, so this does not claim identical transports or browser behavior.
+
+0.95.1 changes no calls. The libcurl WebSocket transport compiles with MSVC, and CMake no longer drops it when the configure-time `ws`/`wss` probe cannot start. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`.
 
 0.95.0 mirrors CrowdyJS 18.41.0 and needs Application API v2.90.0 for every call that answers an app token: `portal().mintAppToken`, `refresh`, `exchangeCode`, `completeEntry`, `exchangeManagedPlayerAssertion`, and `signInWithMinecraft` select `AppTokenResponse::userId`, which an earlier Application API refuses (through 0.94.1 those calls needed v2.85.0). `admin().managedPlayers().removeMany` (`deleteManagedPlayers`, up to 100 players a call) needs v2.90.0 too. `fleetSessions().refresh` names the session's server by one address, and naming an `ip6` needs v2.90.0; an `ip4` works with v2.89.0. `exec().orgComputeCeiling` needs v2.88.0, and the fleet limits in `managedPlayers().settings` need v2.89.0. Realtime servers v0.51.0 refuse a keepalive where the player has no access, and `Handlers::notPresent`, `FleetHandlers::notPresent`, and `WorldSessionConfig::onNotPresent` report it once; an older realtime server never refuses a keepalive, so the report is never made there and nothing else differs. All three platform releases (with ck-exec 0.26.1) have been on dev, test, and prod since November 27, 2026. Native in this release: a player's `Connection` delivers only what the realtime server signed for its app, reassigns on `TOKEN_EXPIRED` only when it is verified, and returns from `disconnect()` and `pump()` whatever is arriving; the SDK waits 30 seconds at most on a server's `retryAfterMs` (`retryWaitMs`, as CrowdyJS's); and a refused server assignment or hub connection keeps the Application API's code and wait (`ApiFailure`). The two schemas match at v2.90.0, and the matrix lists no schema difference.
 
@@ -112,7 +114,7 @@ fixtures reproducible, whereas a moving head is the "same-version moving branch"
 the pin exists to prevent. Moving the version is a separate, deliberate act; see
 [`release-checklist.md`](release-checklist.md).
 
-| Surface | CrowdyCPP 0.95.0 | CrowdyJS 18.41.0 | Required public API generation |
+| Surface | CrowdyCPP 0.95.1 | CrowdyJS 18.41.0 | Required public API generation |
 |---|---|---|---|
 | Core Management and Game GraphQL | Supported for players, developers and org-admins; nothing only a super-admin or an operator can call (0.51.0) | The same audience (18.0.1) | Current published Management + Game SDL |
 | Org-managed players | `portal().adoptAppToken` (refuses a `cko_` org token) and `exchangeManagedPlayerAssertion`; `admin().managedPlayers()` (`list`, `get`, `provision`, `update`, `endSessions`, `remove`, `settings`, `signingKeys`, `registerSigningKey`, `revokeSigningKey`, `appModsEnabled`, `setAppMods`); `admin().organizations().revokeToken(id, endSessions)`; `graphql::assertionRejectedOf`, `managedPlayerNotAllowedOf` (0.68.0); `graphql::orgLegalAcceptanceRequiredOf` and the addendum fields on `settings` (0.69.0). No org-token mint and no addendum acceptance; `removeMany` (up to 100 a call, each external id answered `DELETED`, `NOT_FOUND`, or `LEGAL_HOLD`), the fleet limits on `settings`, and `AppTokenResponse::userId` (0.95.0) | The same, with `client.managedPlayers`, `organizations.revokeToken(id, { endSessions })` (18.16.0) and `orgLegalAcceptanceRequiredOf` (18.17.0); `managedPlayers.deleteMany`, the fleet limits, and `AppTokenResponse.userId` (18.41.0) | ck-api `v2.52.0` (dev); dev, test and prod since `v2.53.0`, after the organization's admin accepts the Org-Managed Players Addendum in Studio; `deleteManagedPlayers` and `userId` on every app-token answer need Application API `v2.90.0`, the fleet limits `v2.89.0` |

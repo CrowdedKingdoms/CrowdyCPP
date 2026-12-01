@@ -302,6 +302,7 @@ HttpRequest GraphQLClient::buildHttpRequest(std::string_view document, const JVa
   req.url = options.endpoint.empty() ? endpoint() : options.endpoint;
   req.body = requestBody(document, variables, operationName);
   req.timeoutMs = config_.timeoutMs;
+  req.connectTimeoutMs = config_.connectTimeoutMs;
   req.maxResponseBytes = config_.maxResponseBytes;
   req.cancel = options.cancel;
   req.headers.emplace_back("Content-Type", "application/json");
@@ -508,6 +509,7 @@ HttpRequest GraphQLClient::buildGetRequest(std::string_view pathAndQuery,
   if (pathAndQuery.empty() || pathAndQuery.front() != '/') req.url += '/';
   req.url += pathAndQuery;
   req.timeoutMs = config_.timeoutMs;
+  req.connectTimeoutMs = config_.connectTimeoutMs;
   req.maxResponseBytes = config_.maxResponseBytes;
   req.cancel = options.cancel;
   req.headers.emplace_back("Accept", "application/json");

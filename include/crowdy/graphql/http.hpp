@@ -28,6 +28,10 @@ namespace crowdy::graphql {
 /// the largest page the Game API answers (1,000 chunks with 262,144 voxel states).
 inline constexpr std::size_t kDefaultMaxResponseBytes = std::size_t{128} * 1024 * 1024;
 
+/// How long a request waits for a connection by default, in milliseconds (0.96.0,
+/// cks-minecraft-mod MC-42): 5 seconds. See HttpRequest::connectTimeoutMs.
+inline constexpr long kDefaultConnectTimeoutMs = 5000;
+
 struct HttpRequest {
   std::string url;
   std::string method = "POST";
@@ -43,6 +47,23 @@ struct HttpRequest {
   /// reports Errc::Cancelled; one that ignores it lets the request run, and
   /// GraphQLClient still reports it cancelled. The timeout applies either way.
   std::optional<CancelToken> cancel;
+  /// How long to wait for a connection, apart from `timeoutMs`, which is for the whole
+  /// request (0.96.0, cks-minecraft-mod MC-42): the name looked up, the TCP connection
+  /// made and, for https, the TLS handshake done. 0 or less sets none, and `timeoutMs`
+  /// alone ends the request. It is never longer than `timeoutMs`: the default transport
+  /// uses the shorter of the two.
+  ///
+  /// WHY IT IS APART. With one timeout, a call to an address where nothing answers took
+  /// the whole of it before it counted as not reaching CK: 15 seconds for a game server's
+  /// players' clients, 140 calls of 15 seconds each before 64 clients had moved. A
+  /// connection is made quickly or not at all, and an answer may be slow for good reason,
+  /// so the two are told apart. The time running out here is reported
+  /// as Errc::Timeout like any other, which graphql::gotNoAnswer counts.
+  ///
+  /// A transport you inject should honor it where its HTTP stack has a connect timeout.
+  /// It is the last member so that positional initialization written before it still
+  /// means what it did.
+  long connectTimeoutMs = kDefaultConnectTimeoutMs;
 };
 
 struct HttpResponse {

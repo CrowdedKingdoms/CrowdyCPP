@@ -125,6 +125,16 @@ struct ClientConfig {
   /// endpoint URL. Base URLs already ending in /graphql are not duplicated.
   std::string graphqlEndpoint = "/graphql";
   long timeoutMs = 60000;
+  /// How long a request waits for a connection, in milliseconds, apart from timeoutMs,
+  /// which is for the whole request (0.96.0, cks-minecraft-mod MC-42; 5 seconds by default).
+  /// An address where nothing answers is told from a request that is slow: the call fails
+  /// as a timeout after this long, counts as a request that got no answer, and the request
+  /// path's re-discovery starts that much sooner. Never longer than timeoutMs (the shorter
+  /// of the two is used). 0 sets none, as before 0.96.0. It is for requests only: the
+  /// subscription socket has SubscriptionOptions::connectTimeoutMs and a realtime
+  /// connection GameSessionOptions::connectTimeoutMs. A transport you inject is handed it
+  /// in HttpRequest::connectTimeoutMs.
+  long connectTimeoutMs = graphql::kDefaultConnectTimeoutMs;
   /// The largest GraphQL response accepted, counted decompressed (0.85.0, 128 MiB by
   /// default); a larger one fails as a protocol error (Errc::ResponseTooLarge).
   std::size_t maxResponseBytes = graphql::kDefaultMaxResponseBytes;

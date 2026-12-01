@@ -73,6 +73,11 @@ int main() {
   const crowdy::domains::VoxelUpdatesDeletion deletion;
   if (listing.maxPlayers != 0 || deletion.complete || deletion.edits != "0") return 1;
   if (crowdy::graphql::kRediscoverProbeTimeoutMs != 10000) return 1;
+  // The connection's own timeout, apart from the request's, and the one question a move asks.
+  if (crowdy::ClientConfig{}.connectTimeoutMs != crowdy::graphql::kDefaultConnectTimeoutMs) return 1;
+  if (crowdy::graphql::HttpRequest{}.connectTimeoutMs != 5000) return 1;
+  if (crowdy::graphql::mayFollow("https://ck.example.com", "https://ck%2eexample.com")) return 1;
+  if (!crowdy::graphql::whyNotMove("https://a.example.com", "https://b.example.com", "wss://c.other.tld")) return 1;
 
   crowdy::ClientConfig requestOnly;
   requestOnly.appId = "107209219611648";

@@ -28,6 +28,9 @@ struct GraphQLClientConfig {
   /// The largest response body accepted, decompressed (0.85.0); a larger one fails with
   /// Errc::ResponseTooLarge (GraphQLErrorKind::Protocol) before it is parsed.
   std::size_t maxResponseBytes = kDefaultMaxResponseBytes;
+  /// How long each request waits for a connection, apart from timeoutMs (0.96.0; 5 seconds
+  /// by default, 0 for none of its own): HttpRequest::connectTimeoutMs.
+  long connectTimeoutMs = kDefaultConnectTimeoutMs;
 };
 
 /// Which failure a GraphQLOutcome represents (None when it succeeded). The

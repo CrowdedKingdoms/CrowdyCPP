@@ -43,6 +43,8 @@ class RoutedHttp final : public graphql::IHttpTransport {
     bool bootstrap = false;
     std::string body;
     std::string authorization;
+    long timeoutMs = 0;
+    long connectTimeoutMs = 0;
   };
 
   void setDown(std::vector<std::string> hosts) {
@@ -81,6 +83,8 @@ class RoutedHttp final : public graphql::IHttpTransport {
     call.url = request.url;
     call.body = request.body;
     call.bootstrap = request.body.find("GameClientRediscover") != std::string::npos;
+    call.timeoutMs = request.timeoutMs;
+    call.connectTimeoutMs = request.connectTimeoutMs;
     for (const auto& [name, value] : request.headers) {
       if (name == "Authorization") call.authorization = value;
     }
@@ -443,6 +447,44 @@ void testAMovedClientStillRediscovers() {
   CHECK_EQ(second.activeAppId(), kApp);
 }
 
+void testEveryRequestCarriesTheConnectTimeout() {
+  // cks-minecraft-mod MC-42, ask 4: ClientConfig::connectTimeoutMs, apart from timeoutMs,
+  // reaches the transport on the client's own requests and on the re-discovery probe, so
+  // an address where nothing answers costs that long a call and not the whole timeout.
+  CHECK_EQ(ClientConfig{}.connectTimeoutMs, 5000L);
+  CHECK_EQ(ClientConfig{}.connectTimeoutMs, graphql::kDefaultConnectTimeoutMs);
+
+  auto http = std::make_shared<RoutedHttp>();
+  http->setDown({"ck-va-1.game.invalid"});
+  http->setNames(kTwo);
+  ClientConfig config = requestOnly(http);
+  config.timeoutMs = 15000;
+  config.connectTimeoutMs = 1500;
+  CrowdyClient client(std::move(config));
+  client.setToken(std::string(64, 'a'));
+  for (int i = 0; i < 3; ++i) CHECK(!ask(client));
+  CHECK(ask(client));
+  const auto calls = http->calls();
+  CHECK_EQ(calls.size(), std::size_t{5});
+  for (const auto& call : calls) CHECK_EQ(call.connectTimeoutMs, 1500L);
+  // The probe is the fourth: its own, shorter, request timeout and the same connect timeout.
+  CHECK(calls.at(3).bootstrap);
+  CHECK_EQ(calls.at(3).timeoutMs, graphql::kRediscoverProbeTimeoutMs);
+  CHECK_EQ(calls.at(0).timeoutMs, 15000L);
+
+  // By default, five seconds; and 0 is handed on as 0, which sets none.
+  auto plain = std::make_shared<RoutedHttp>();
+  CrowdyClient byDefault(requestOnly(plain));
+  CHECK(ask(byDefault));
+  CHECK_EQ(plain->calls().at(0).connectTimeoutMs, 5000L);
+  auto none = std::make_shared<RoutedHttp>();
+  ClientConfig off = requestOnly(none);
+  off.connectTimeoutMs = 0;
+  CrowdyClient without(std::move(off));
+  CHECK(ask(without));
+  CHECK_EQ(none->calls().at(0).connectTimeoutMs, 0L);
+}
+
 }  // namespace
 
 int main() {
@@ -456,6 +498,7 @@ int main() {
   testTheProbeIsNotCounted();
   testFailuresThatArriveTogetherRediscoverOnce();
   testAMovedClientStillRediscovers();
+  testEveryRequestCarriesTheConnectTimeout();
   std::puts("request_rediscover_test OK");
   return 0;
 }

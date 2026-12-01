@@ -69,6 +69,21 @@ void verifyTls(CURL* curl) {
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 }
 
+/// The time allowed for the connection, apart from the request's (0.96.0, cks-minecraft-mod
+/// MC-42; HttpRequest::connectTimeoutMs): the name looked up, the TCP connection made and
+/// the TLS handshake done, which is what libcurl's connect timeout covers. Never longer
+/// than the request's. When it runs out libcurl reports the same code as for the request's
+/// timeout, and didNotReach() tells the two apart by whether a connection was ever made.
+/// 0 or less sets none: curl_easy_reset() left libcurl's own default, which is longer than
+/// any request timeout in use, so the request's timeout alone ends the call, as before
+/// 0.96.0.
+void limitConnectTime(CURL* curl, const HttpRequest& request) {
+  if (request.connectTimeoutMs <= 0) return;
+  long connect = request.connectTimeoutMs;
+  if (request.timeoutMs > 0 && connect > request.timeoutMs) connect = request.timeoutMs;
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect);
+}
+
 /// libcurl calls this about once a second even while the transfer is idle, so a
 /// cancelled request ends within a second, waiting on the server or not.
 int cancelCallback(void* userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
@@ -109,7 +124,8 @@ constexpr long kMaxIdleConnectionSeconds = 30;
 
 /// Whether a failed call did not REACH its address: the name did not resolve, nothing
 /// accepted the connection, the TLS handshake failed, or the time ran out before there was
-/// a connection to send on. What a handle kept is then about an address that is not there.
+/// a connection to send on (the connect timeout, or the request's own when that is all
+/// there is). What a handle kept is then about an address that is not there.
 /// A failure after that (a reset, an empty reply, a slow answer) is the server's, and
 /// libcurl has already closed the one connection it happened on.
 bool didNotReach(CURL* curl, CURLcode rc) {
@@ -245,6 +261,7 @@ class CurlTransport final : public IHttpTransport {
     // Refused before the body is read when the server declares a larger one.
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.max));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, request.timeoutMs);
+    limitConnectTime(curl, request);
     limitProtocols(curl, request.url);
     verifyTls(curl);
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");  // enable the cookie engine
@@ -262,7 +279,9 @@ class CurlTransport final : public IHttpTransport {
     const CURLcode rc = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    if (rc != CURLE_OK && didNotReach(curl, rc)) {
+    // Asked before the handle is freed or reset: it reads the handle's timings.
+    const bool unreached = rc != CURLE_OK && didNotReach(curl, rc);
+    if (unreached) {
       curl_easy_cleanup(curl);
       dropIdle();
     } else {
@@ -273,7 +292,11 @@ class CurlTransport final : public IHttpTransport {
 
     if (rc == CURLE_OPERATION_TIMEDOUT) {
       outcome.status = Errc::Timeout;
-      outcome.errorMessage = "HTTP request timed out: " + request.url;
+      // The same code and the same kind of failure either way; the words say which time
+      // ran out, since "nothing is there" and "it is slow" call for different things.
+      outcome.errorMessage = (unreached ? "HTTP request timed out before a connection was made: "
+                                        : "HTTP request timed out: ") +
+                             request.url;
       return outcome;
     }
     if (rc == CURLE_ABORTED_BY_CALLBACK) {

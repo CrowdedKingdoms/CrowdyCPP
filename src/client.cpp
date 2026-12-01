@@ -503,7 +503,8 @@ CrowdyClient::CrowdyClient(ClientConfig config) : config_(std::move(config)) {
       resolveGraphqlEndpoint(config_.httpUrl, config_.graphqlEndpoint);
 
   gql_ = std::make_shared<graphql::GraphQLClient>(
-      graphql::GraphQLClientConfig{endpoint, config_.timeoutMs, config_.maxResponseBytes},
+      graphql::GraphQLClientConfig{endpoint, config_.timeoutMs, config_.maxResponseBytes,
+                                   config_.connectTimeoutMs},
       transport_, auth_);
   websocketEndpoint_ = resolveGraphqlEndpoint(config_.wsUrl, config_.wsEndpoint);
   const std::string subscriptionEndpoint =
@@ -683,7 +684,7 @@ graphql::RediscoveredEndpoint CrowdyClient::bootstrapRediscover(
   auto probeGql = std::make_shared<graphql::GraphQLClient>(
       graphql::GraphQLClientConfig{
           resolveGraphqlEndpoint(probe.httpUrl, probe.graphqlEndpoint),
-          probe.timeoutMs, probe.maxResponseBytes},
+          probe.timeoutMs, probe.maxResponseBytes, config_.connectTimeoutMs},
       transport_, auth_);
 
   graphql::JVal vars;
@@ -1129,7 +1130,8 @@ CrowdyClient::createCrowdyStudioModRunner(std::string appToken) {
   auto auth = std::make_shared<graphql::AuthState>();
   auth->setToken(appToken);
   auto gql = std::make_shared<graphql::GraphQLClient>(
-      graphql::GraphQLClientConfig{gql_->endpoint(), config_.timeoutMs, config_.maxResponseBytes},
+      graphql::GraphQLClientConfig{gql_->endpoint(), config_.timeoutMs, config_.maxResponseBytes,
+                                   config_.connectTimeoutMs},
       transport_, auth);
   gql->setDispatcher(dispatcher_);
   if (config_.asyncTransport) {

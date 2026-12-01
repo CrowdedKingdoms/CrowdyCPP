@@ -9,15 +9,19 @@
 // The proof is the server's own count: a loopback HTTP/1.1 server that keeps connections
 // open and counts the ones it accepts. POSIX sockets, so it is not built on Windows.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,7 +29,9 @@
 #include <utility>
 #include <vector>
 
+#include "crowdy/graphql/auth_state.hpp"
 #include "crowdy/graphql/cancel.hpp"
+#include "crowdy/graphql/graphql_client.hpp"
 #include "crowdy/graphql/http.hpp"
 #include "test_util.hpp"
 
@@ -273,6 +279,79 @@ std::string refusedUrl() {
   ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
   ::close(fd);
   return "http://127.0.0.1:" + std::to_string(ntohs(addr.sin_port)) + "/graphql";
+}
+
+/// A loopback address where a connection is never finished: a listener that accepts
+/// nothing and says nothing. The kernel completes the TCP connection into the listener's
+/// queue, so over https the client's TLS handshake is sent and never answered, on every
+/// platform this test is built on. That is still the connection being made (libcurl's
+/// connect timeout covers the name, the TCP connection and the TLS handshake), and it is
+/// how an address behind a balancer that has lost its instances behaves.
+class SilentListener {
+ public:
+  explicit SilentListener(int backlog = 16) {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+    CHECK(::listen(fd_, backlog) == 0);
+    socklen_t len = sizeof addr;
+    ::getsockname(fd_, reinterpret_cast<sockaddr*>(&addr), &len);
+    port_ = ntohs(addr.sin_port);
+  }
+  ~SilentListener() {
+    for (const int fd : fillers_) ::close(fd);
+    ::close(fd_);
+  }
+  SilentListener(const SilentListener&) = delete;
+  SilentListener& operator=(const SilentListener&) = delete;
+
+  std::string url(const char* scheme) const {
+    return std::string(scheme) + "://127.0.0.1:" + std::to_string(port_) + "/graphql";
+  }
+
+  /// Start a connection and leave it: it sits in the listener's queue, taking a place.
+  void fill() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    (void)::connect(fd, reinterpret_cast<const sockaddr*>(&address()), sizeof(sockaddr_in));
+    fillers_.push_back(fd);
+  }
+
+  /// Whether a new TCP connection here is left hanging: neither made nor refused within
+  /// `waitMs`. True only when the listener's queue is full and the kernel drops the SYN.
+  bool hangs(int waitMs) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    const int rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&address()), sizeof(sockaddr_in));
+    bool hung = false;
+    if (rc != 0 && errno == EINPROGRESS) {
+      pollfd waiting{fd, POLLOUT, 0};
+      hung = ::poll(&waiting, 1, waitMs) == 0;
+    }
+    ::close(fd);
+    return hung;
+  }
+
+ private:
+  const sockaddr_in& address() {
+    address_.sin_family = AF_INET;
+    address_.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address_.sin_port = htons(static_cast<std::uint16_t>(port_));
+    return address_;
+  }
+
+  int fd_ = -1;
+  int port_ = 0;
+  sockaddr_in address_{};
+  std::vector<int> fillers_;
+};
+
+std::int64_t msSince(std::chrono::steady_clock::time_point began) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began)
+      .count();
 }
 
 /// `count` calls in flight at once, each answered only when all of them have arrived.
@@ -563,6 +642,130 @@ void testManyThreadsShareOneTransport() {
   CHECK(server.accepted() >= 1);
 }
 
+void testTheConnectionHasATimeoutOfItsOwn() {
+  // cks-minecraft-mod MC-42, ask 4. With one timeout for the whole request, a call to an
+  // address where nothing answers took all of it before it counted as not reaching CK:
+  // 15 seconds each for a game server's players' clients. The connection has its own now.
+  CHECK_EQ(kDefaultConnectTimeoutMs, 5000L);
+  CHECK_EQ(HttpRequest{}.connectTimeoutMs, kDefaultConnectTimeoutMs);
+  CHECK_EQ(GraphQLClientConfig{}.connectTimeoutMs, kDefaultConnectTimeoutMs);
+
+  auto curl = makeCurlTransport();
+  KeepAliveHttp server;
+  for (int i = 0; i < 2; ++i) CHECK(curl->sendOutcome(post(server.url())).status.ok());
+  CHECK_EQ(server.accepted(), 1);
+
+  // The request may take ten seconds; the connection is given 300 ms and is never made.
+  // The 8-second bound is the guard: a transport without the connect timeout fails it
+  // and the test still ends.
+  SilentListener silent;
+  HttpRequest stalled = post(silent.url("https"));
+  stalled.timeoutMs = 10000;
+  stalled.connectTimeoutMs = 300;
+  auto began = std::chrono::steady_clock::now();
+  const HttpOutcome unreached = curl->sendOutcome(stalled);
+  std::int64_t took = msSince(began);
+  CHECK(unreached.status.code == Errc::Timeout);
+  CHECK(took >= 200);
+  CHECK(took < 8000);
+  CHECK(unreached.errorMessage.find("before a connection was made") != std::string::npos);
+
+  // It did not reach its address, so what the transport kept is dropped, as for a refused
+  // connection: the next call to the server that was fine connects from nothing.
+  CHECK(curl->sendOutcome(post(server.url())).status.ok());
+  CHECK_EQ(server.accepted(), 2);
+
+  // Never longer than the request's: a connect timeout above it changes nothing.
+  HttpRequest capped = post(silent.url("https"));
+  capped.timeoutMs = 300;
+  capped.connectTimeoutMs = 60000;
+  began = std::chrono::steady_clock::now();
+  CHECK(curl->sendOutcome(capped).status.code == Errc::Timeout);
+  CHECK(msSince(began) < 8000);
+
+  // 0 sets none: the request's timeout is what ends the call, as before 0.96.0.
+  HttpRequest whole = post(silent.url("https"));
+  whole.timeoutMs = 900;
+  whole.connectTimeoutMs = 0;
+  began = std::chrono::steady_clock::now();
+  const HttpOutcome waited = curl->sendOutcome(whole);
+  took = msSince(began);
+  CHECK(waited.status.code == Errc::Timeout);
+  CHECK(took >= 800);
+  CHECK(took < 8000);
+
+  // A slow answer is not that. The connection is made at once and the answer takes longer
+  // than the connect timeout: the call gets it.
+  server.delayMs.store(700);
+  HttpRequest slow = post(server.url());
+  slow.timeoutMs = 5000;
+  slow.connectTimeoutMs = 200;
+  CHECK(curl->sendOutcome(slow).status.ok());
+  // And a slow answer that runs past the request's timeout says so, in other words.
+  HttpRequest late = post(server.url());
+  late.timeoutMs = 200;
+  late.connectTimeoutMs = 100;
+  const HttpOutcome answeredLate = curl->sendOutcome(late);
+  CHECK(answeredLate.status.code == Errc::Timeout);
+  CHECK(answeredLate.errorMessage.find("before a connection was made") == std::string::npos);
+  server.delayMs.store(0);
+  CHECK(curl->sendOutcome(post(server.url())).status.ok());
+
+#ifdef __linux__
+  // An address where nothing listens and nothing refuses: a TCP connection that is never
+  // completed. Linux drops a SYN for a listener whose queue is full, so a listener with a
+  // backlog of nothing and connections already waiting in it is that address on loopback.
+  // Asked first, with a plain connect, so that a kernel that behaves otherwise skips the
+  // case and does not fail it.
+  SilentListener full(0);
+  full.fill();
+  full.fill();
+  if (full.hangs(300)) {
+    HttpRequest nobody = post(full.url("http"));
+    nobody.timeoutMs = 10000;
+    nobody.connectTimeoutMs = 300;
+    began = std::chrono::steady_clock::now();
+    const HttpOutcome hung = curl->sendOutcome(nobody);
+    took = msSince(began);
+    CHECK(hung.status.code == Errc::Timeout);
+    CHECK(took >= 200);
+    CHECK(took < 8000);
+    CHECK(hung.errorMessage.find("before a connection was made") != std::string::npos);
+  } else {
+    std::puts("http_curl_reuse_test: this kernel does not hang a connection to a full listener; case skipped");
+  }
+#endif
+}
+
+void testAConnectionNeverMadeCountsAsNoAnswer() {
+  // What the request path's re-discovery counts (graphql::gotNoAnswer): a GraphQL client
+  // on an address where the connection is never made reports a timeout after the connect
+  // timeout, and the handler is told at the count, in a fraction of the request's timeout.
+  SilentListener silent;
+  auto auth = std::make_shared<AuthState>();
+  GraphQLClientConfig config;
+  config.endpoint = silent.url("https");
+  config.timeoutMs = 10000;
+  config.connectTimeoutMs = 250;
+  GraphQLClient client(config, makeCurlTransport(), auth);
+  int told = 0;
+  std::string last;
+  client.setUnreachableHandler(2, [&](const UnreachableEndpoint& gone) {
+    ++told;
+    last = gone.lastError;
+  });
+  const auto began = std::chrono::steady_clock::now();
+  for (int i = 0; i < 2; ++i) {
+    const GraphQLOutcome out = client.requestOutcome("query Ping { ok }");
+    CHECK(!out.ok());
+    CHECK(out.kind == GraphQLErrorKind::Timeout);
+    CHECK(gotNoAnswer(out));
+  }
+  CHECK(msSince(began) < 8000);
+  CHECK_EQ(told, 1);
+  CHECK(last.find("before a connection was made") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -579,6 +782,8 @@ int main() {
   testThePoolIsBounded();
   testNoRedirectIsFollowed();
   testManyThreadsShareOneTransport();
+  testTheConnectionHasATimeoutOfItsOwn();
+  testAConnectionNeverMadeCountsAsNoAnswer();
   std::puts("http_curl_reuse_test OK");
   return 0;
 }

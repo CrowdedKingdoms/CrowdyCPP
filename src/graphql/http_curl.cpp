@@ -57,6 +57,31 @@ int cancelCallback(void* userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_
 /// 0.96.0, and a handle returned to a full pool is freed.
 constexpr std::size_t kMaxIdleHandles = 8;
 
+/// How long a kept connection may sit idle and still be used, in seconds (CURLOPT_MAXAGE_CONN,
+/// libcurl 7.65.0 and later; libcurl's own default is 118). Past it libcurl opens a new
+/// connection for the call and closes the old one.
+///
+/// WHY IT IS BELOW THE DEFAULT. A server closes a connection that has been idle too long.
+/// A request sent on a kept connection at that moment is read by nobody, or is read and
+/// never answered, and libcurl then sends it once more on a new connection (see the class
+/// comment). The way to stay out of that is to stop using an idle connection before the
+/// far side closes it.
+///
+/// Measured on the dev tier on December 1, 2026 (20:07 to 20:20 UTC), read-only, 20 requests
+/// in all: one easy handle, libcurl 8.5.0 over HTTP/2, `{ __typename }`, idle for a set time
+/// between two calls, CURLOPT_MAXAGE_CONN raised to 900 so that libcurl did not close first,
+/// and CURLINFO_NUM_CONNECTS of the second call read (0 is a reused connection).
+///
+///   idle seconds             5   15   30   35   40   45   50   55   60   120   300
+///   the shared origin        R   R    R    R    R    R    R    R    new  new   new
+///   one instance's address   R   R    R    .    .    .    .    .    R    R     new
+///
+/// (R reused, new re-made, . not measured.) The shared origin closes an idle connection
+/// between 55 and 60 seconds, an instance between 120 and 300. 30 is half of the shorter:
+/// well clear of it, and of a tier that was not measured (test and prod were not). Raise it
+/// only with a new measurement, and never to the measured edge.
+constexpr long kMaxIdleConnectionSeconds = 30;
+
 /// Whether a failed call did not REACH its address: the name did not resolve, nothing
 /// accepted the connection, the TLS handshake failed, or the time ran out before there was
 /// a connection to send on. What a handle kept is then about an address that is not there.
@@ -102,7 +127,9 @@ bool didNotReach(CURL* curl, CURLcode rc) {
 /// keeps its live connections, its DNS cache and its TLS session cache. libcurl checks a
 /// kept connection before it sends on it and opens a new one when the server has closed it;
 /// when the server closes it under the request, before a byte of an answer, libcurl sends
-/// the request once more on a new connection.
+/// the request once more on a new connection. A connection idle for
+/// kMaxIdleConnectionSeconds is not used again, so that the usual cause of that (a server
+/// closing a connection for its age) does not arise.
 ///
 /// Connections are NOT shared between handles through the share object
 /// (CURL_LOCK_DATA_CONNECT). libcurl's documentation of that option says sharing
@@ -198,6 +225,9 @@ class CurlTransport final : public IHttpTransport {
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");  // enable the cookie engine
     curl_easy_setopt(curl, CURLOPT_SHARE, share_);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+#if LIBCURL_VERSION_NUM >= 0x074100  // 7.65.0
+    curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, kMaxIdleConnectionSeconds);
+#endif
     if (request.cancel) {
       curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
       curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancelCallback);

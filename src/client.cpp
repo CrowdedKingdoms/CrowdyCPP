@@ -105,8 +105,8 @@ std::string httpToWebsocketUrl(std::string_view httpUrl) {
 /// bearer) for rotation.
 class ClientSessionProvider final : public replication::ISessionProvider {
  public:
-  /// `rediscover` is asked for a better endpoint when assignment fails. It
-  /// returns whether the client moved; a true earns one retry.
+  /// `rediscover` is asked for a better endpoint when an assignment gets no
+  /// answer. It returns whether the client moved; a true earns one retry.
   ClientSessionProvider(domains::ServerStatusAPI& serverStatus, domains::PortalAPI& portal,
                         const core::ILogger& logger,
                         std::function<bool()> rediscover = {})
@@ -121,20 +121,38 @@ class ClientSessionProvider final : public replication::ISessionProvider {
   }
 
   Result<replication::Assignment> assignServerOrSayWhy(replication::AssignmentFailure& why) override {
-    Result<replication::Assignment> assigned = assignOnce(why);
+    bool answered = false;
+    Result<replication::Assignment> assigned = assignOnce(why, answered);
     if (assigned.ok() || !rediscover_) return assigned;
 
-    // Assignment goes through the API client, so a failure here often means the
-    // instance the client is pinned to has gone away rather than that the Buddy
-    // fleet is full. Retrying the same endpoint could never recover from that,
-    // which is exactly the shape of the bug re-discovery exists to fix.
+    // AN ANSWERED REFUSAL IS RETURNED AS IT IS (0.96.0, cks-minecraft-mod MC-31).
+    //
+    // Until 0.96.0 every failed assignment re-discovered and, when that moved
+    // the client, asked again at once. Measured against the Application API's
+    // busy answer (PLATFORM_BUSY, retryAfterMs 1300): gameClientBootstrap left
+    // 1 ms later and serverWithLeastClients again 174 to 199 ms after the busy
+    // answer, 1.1 s before the API had said to come back. A wave of joins told
+    // to wait came straight back, through the shared origin and onto whichever
+    // instance it named.
+    //
+    // The API that answered is there. Its refusal (a code, a retryAfterMs, an
+    // answer that names no server, an HTTP status) goes to the caller, who
+    // waits `retryAfterMs` (connectRetryWaitMs, Connection::lastAssignmentFailure).
+    // A WRONG_DATACENTER answer never reaches this line as a refusal: the
+    // GraphQL client follows it and asks once more before it returns.
+    if (answered) return assigned;
+
+    // No answer at all (the name does not resolve, nothing accepts, the request
+    // timed out) often means the instance the client is pinned to has gone
+    // away. Retrying the same endpoint could never recover from that, which is
+    // exactly the shape of the bug re-discovery exists to fix.
     logger_.log(core::LogLevel::Warn,
-                "assignServer failed; attempting endpoint re-discovery");
+                "assignServer got no answer; attempting endpoint re-discovery");
     if (!rediscover_()) return assigned;
     logger_.log(core::LogLevel::Info,
                 "re-discovered an endpoint; retrying assignment");
     why = replication::AssignmentFailure{};
-    return assignOnce(why);
+    return assignOnce(why, answered);
   }
 
   Result<replication::TokenInfo> refreshToken() override { return refreshToken(nullptr); }
@@ -177,10 +195,14 @@ class ClientSessionProvider final : public replication::ISessionProvider {
  private:
   /// One serverWithLeastClients call. A failure is Errc::Rejected, as it always was, and
   /// `why` keeps what the Application API said: its refusal code, its `retryAfterMs` and its
-  /// message (or the transport's, when there was no answer).
-  Result<replication::Assignment> assignOnce(replication::AssignmentFailure& why) {
+  /// message (or the transport's, when there was no answer). `answered` is false only when
+  /// the request did not reach the API or was not answered in time (GraphQLErrorKind::Network
+  /// or Timeout): anything else is the API's own word, whatever it said.
+  Result<replication::Assignment> assignOnce(replication::AssignmentFailure& why, bool& answered) {
     domains::ServerAssignment a;
     const graphql::GraphQLOutcome out = serverStatus_.serverWithLeastClientsOutcome(a);
+    answered = out.kind != graphql::GraphQLErrorKind::Network &&
+               out.kind != graphql::GraphQLErrorKind::Timeout;
     if (!out.ok()) {
       // apiFailureOf bounds what the API sent (crowdy::bounded): the code and the message are
       // a server's text, at most 64 and 500 characters and one line, so the log line is too.

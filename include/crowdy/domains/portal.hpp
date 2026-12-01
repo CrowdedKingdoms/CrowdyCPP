@@ -1,11 +1,16 @@
 #pragma once
 
+#include <array>
 #include <cctype>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -79,6 +84,11 @@ inline constexpr const char* kRefreshWithServer =
     " refreshAppToken(currentServer: $currentServer) {"
     " token gameTokenId userId appId expiresAt applicationApiUrl applicationApiWsUrl gameApiUrl: applicationApiUrl gameApiWsUrl: applicationApiWsUrl discoveryUrl launchUrl runtimeGate { status reason }"
     " authorizedServer { ip4 clientPort } } }";
+
+/// How long a refresh waits before it is sent again after one that got no answer, in
+/// milliseconds: one entry for each resend, so two resends at most (0.96.0). CrowdyJS's
+/// APP_TOKEN_REFRESH_RESEND_WAITS_MS and CrowdyPy's, value for value.
+inline constexpr std::array<std::int64_t, 2> kAppTokenRefreshResendWaitsMs{500, 2000};
 
 class PortalAPI : public DomainBase {
  public:
@@ -165,13 +175,28 @@ class PortalAPI : public DomainBase {
   ///
   /// On a CrowdyClient's portal(), a refresh whose answer names another API address than
   /// the one in use moves the client's requests there before this returns (0.96.0).
+  ///
+  /// A REFRESH WHOSE ANSWER NEVER ARRIVES IS SENT AGAIN (0.96.0, cks-minecraft-mod MC-38).
+  /// From Application API v2.95.0 the old token stays valid for one minute after a refresh,
+  /// and a refresh sent again with it in that minute answers the same new token. So when a
+  /// refresh gets no answer (graphql::gotNoAnswer: a network failure, a timeout, or a
+  /// gateway's 502, 503 or 504 with no GraphQL errors), it is sent again with the token
+  /// still held, to the endpoint the first send went to, twice at most, 0.5 and then 2
+  /// seconds later (kAppTokenRefreshResendWaitsMs), and the last failure is what the
+  /// caller gets. A refusal is an answer and is never sent again. Nothing is sent again
+  /// when the token this client holds changed during the wait (a sign-out, another
+  /// sign-in): the resend would refresh a token the call was never about. If every send
+  /// fails the token held is unchanged, and calling refresh() again within the minute
+  /// answers the same new token. An Application API before v2.95.0 ends the old token at
+  /// once, so there a resend after a lost answer is refused. Every other mutation is still
+  /// sent once.
+  ///
+  /// The blocking forms wait on the calling thread (setResendWait changes how). The async
+  /// forms wait on the client's Dispatcher, so the resend leaves from a later poll(); a
+  /// PortalAPI over a GraphQLClient with no Dispatcher has nowhere to wait and delivers
+  /// the first failure.
   AppTokenResponse refresh(bool install = true) const {
-    auto r = AppTokenResponse::fromJson(execUnwrap(kRefreshWithoutServer));
-    if (install && !r.token.empty()) {
-      auth_->setToken(r.token);
-      refreshed_->tell(r);
-    }
-    return r;
+    return refreshBlocking(kRefreshWithoutServer, graphql::JVal(), install);
   }
 
   /// The native form: name the replication server this client is connected to
@@ -185,32 +210,21 @@ class PortalAPI : public DomainBase {
     graphql::JVal vars;
     vars["currentServer"]["ip4"] = currentIp4;
     vars["currentServer"]["clientPort"] = currentClientPort;
-    auto r = AppTokenResponse::fromJson(execUnwrap(kRefreshWithServer, vars));
-    if (install && !r.token.empty()) {
-      auth_->setToken(r.token);
-      refreshed_->tell(r);
-    }
-    return r;
+    return refreshBlocking(kRefreshWithServer, vars, install);
+  }
+
+  /// How the blocking refresh() waits between two sends: called with the milliseconds to
+  /// wait. Unset, it sleeps the calling thread. For a caller with a scheduler of its own,
+  /// and for tests (as GameSessionOptions::sleep).
+  void setResendWait(std::function<void(std::int64_t milliseconds)> wait) {
+    std::lock_guard lock(refreshed_->mutex);
+    refreshed_->wait = std::move(wait);
   }
 
   void refreshAsync(
       std::function<void(graphql::GraphQLOutcome, AppTokenResponse)> cb,
       bool install = true) const {
-    execUnwrapAsync(
-        kRefreshWithoutServer,
-        graphql::JVal(), {},
-        [auth = auth_, refreshed = refreshed_, install, cb = std::move(cb)](
-            graphql::GraphQLOutcome out) mutable {
-          AppTokenResponse r{};
-          if (out.ok()) {
-            r = AppTokenResponse::fromJson(out.data);
-            if (install && !r.token.empty()) {
-              auth->setToken(r.token);
-              refreshed->tell(r);
-            }
-          }
-          cb(std::move(out), r);
-        });
+    refreshAsyncFrom(kRefreshWithoutServer, graphql::JVal(), std::move(cb), install);
   }
 
   /// Async twin of `refresh(ip4, port)`: name the replication server so the
@@ -223,21 +237,7 @@ class PortalAPI : public DomainBase {
     graphql::JVal vars;
     vars["currentServer"]["ip4"] = currentIp4;
     vars["currentServer"]["clientPort"] = currentClientPort;
-    execUnwrapAsync(
-        kRefreshWithServer,
-        vars, {},
-        [auth = auth_, refreshed = refreshed_, install, cb = std::move(cb)](
-            graphql::GraphQLOutcome out) mutable {
-          AppTokenResponse r{};
-          if (out.ok()) {
-            r = AppTokenResponse::fromJson(out.data);
-            if (install && !r.token.empty()) {
-              auth->setToken(r.token);
-              refreshed->tell(r);
-            }
-          }
-          cb(std::move(out), r);
-        });
+    refreshAsyncFrom(kRefreshWithServer, std::move(vars), std::move(cb), install);
   }
 
   /// Overworld side: mint a one-time authorization code bound to the game's
@@ -660,6 +660,7 @@ class PortalAPI : public DomainBase {
   struct Refreshed {
     std::mutex mutex;
     RefreshedHandler handler;
+    std::function<void(std::int64_t)> wait;
 
     void tell(const AppTokenResponse& answer) {
       RefreshedHandler current;
@@ -669,7 +670,156 @@ class PortalAPI : public DomainBase {
       }
       if (current) current(answer);
     }
+
+    void waitFor(std::int64_t milliseconds) {
+      std::function<void(std::int64_t)> current;
+      {
+        std::lock_guard lock(mutex);
+        current = wait;
+      }
+      if (current) {
+        current(milliseconds);
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+      }
+    }
   };
+
+  /// A refresh's `data` as the wrappers read it: the one selected root field.
+  static graphql::Json refreshAnswer(const graphql::Json& data) {
+    if (data.isObject() && data.size() == 1) {
+      graphql::Json single;
+      data.forEachMember([&](std::string_view, graphql::Json v) { single = v; });
+      return single;
+    }
+    return data;
+  }
+
+  /// Whether a failed refresh is sent again: no answer came, and a resend is left.
+  static bool resendsRefresh(const graphql::GraphQLOutcome& out, std::size_t resends) {
+    return !out.ok() && resends < kAppTokenRefreshResendWaitsMs.size() && graphql::gotNoAnswer(out);
+  }
+
+  /// The blocking refresh: the first send, and a resend for each wait while no answer
+  /// comes and the token held is the one the call began with. Every send goes to the
+  /// endpoint the first went to.
+  AppTokenResponse refreshBlocking(const char* document, const graphql::JVal& variables,
+                                   bool install) const {
+    const std::string held = auth_->token();
+    graphql::RequestOptions options;
+    options.endpoint = gql_->endpoint();
+    graphql::GraphQLOutcome out;
+    for (std::size_t resends = 0;; ++resends) {
+      out = gql_->requestOutcome(document, variables, {}, options);
+      if (!resendsRefresh(out, resends)) break;
+      refreshed_->waitFor(kAppTokenRefreshResendWaitsMs[resends]);
+      if (auth_->token() != held) break;
+    }
+    if (!out.ok()) {
+#ifndef CROWDY_NO_EXCEPTIONS
+      graphql::throwOutcome(out);
+#else
+      return {};
+#endif
+    }
+    auto r = AppTokenResponse::fromJson(refreshAnswer(out.data));
+    if (install && !r.token.empty()) {
+      auth_->setToken(r.token);
+      refreshed_->tell(r);
+    }
+    return r;
+  }
+
+  /// One async refresh across its sends. Everything a later send needs is held here and
+  /// not in the PortalAPI, which may be gone by then (its AsyncScope then stops the rest).
+  struct RefreshAttempt {
+    std::shared_ptr<graphql::GraphQLClient> gql;
+    std::shared_ptr<graphql::AuthState> auth;
+    std::shared_ptr<Refreshed> refreshed;
+    std::shared_ptr<graphql::AsyncScope> scope;
+    const char* document = nullptr;
+    graphql::JVal variables;
+    graphql::RequestOptions options;
+    std::string held;
+    std::size_t resends = 0;
+    bool install = true;
+    std::function<void(graphql::GraphQLOutcome, AppTokenResponse)> cb;
+    graphql::GraphQLOutcome lost;
+    std::chrono::steady_clock::time_point due;
+  };
+
+  void refreshAsyncFrom(const char* document, graphql::JVal variables,
+                        std::function<void(graphql::GraphQLOutcome, AppTokenResponse)> cb,
+                        bool install) const {
+    auto attempt = std::make_shared<RefreshAttempt>();
+    attempt->gql = gql_;
+    attempt->auth = auth_;
+    attempt->refreshed = refreshed_;
+    attempt->scope = asyncScope_;
+    attempt->document = document;
+    attempt->variables = std::move(variables);
+    attempt->options.endpoint = gql_->endpoint();
+    attempt->held = auth_->token();
+    attempt->install = install;
+    attempt->cb = std::move(cb);
+    sendRefresh(std::move(attempt));
+  }
+
+  static void sendRefresh(std::shared_ptr<RefreshAttempt> attempt) {
+    auto gql = attempt->gql;
+    gql->requestAsync(
+        attempt->document, attempt->variables, {}, attempt->options,
+        [attempt](graphql::GraphQLOutcome out) mutable {
+          attempt->scope->run([&] {
+            auto dispatcher = attempt->gql->dispatcher();
+            if (dispatcher && resendsRefresh(out, attempt->resends)) {
+              attempt->due = std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(kAppTokenRefreshResendWaitsMs[attempt->resends]);
+              ++attempt->resends;
+              attempt->lost = std::move(out);
+              waitThenResend(std::move(attempt));
+              return;
+            }
+            finishRefresh(*attempt, std::move(out));
+          });
+        });
+  }
+
+  /// The wait between two sends, on the Dispatcher: a task that posts itself again until
+  /// the time has come, so it costs one look per drain() and no thread. drain() defers
+  /// what is posted during it, so the task never spins inside one drain.
+  static void waitThenResend(std::shared_ptr<RefreshAttempt> attempt) {
+    auto dispatcher = attempt->gql->dispatcher();
+    if (!dispatcher) return;
+    dispatcher->post([attempt = std::move(attempt)]() mutable {
+      attempt->scope->run([&] {
+        if (std::chrono::steady_clock::now() < attempt->due) {
+          waitThenResend(std::move(attempt));
+          return;
+        }
+        // The token changed while it waited: the resend would refresh a token this call
+        // was never about. The caller gets the failure that started the wait.
+        if (attempt->auth->token() != attempt->held) {
+          finishRefresh(*attempt, std::move(attempt->lost));
+          return;
+        }
+        sendRefresh(std::move(attempt));
+      });
+    });
+  }
+
+  static void finishRefresh(RefreshAttempt& attempt, graphql::GraphQLOutcome out) {
+    AppTokenResponse r{};
+    if (out.ok()) {
+      out.data = refreshAnswer(out.data);
+      r = AppTokenResponse::fromJson(out.data);
+      if (attempt.install && !r.token.empty()) {
+        attempt.auth->setToken(r.token);
+        attempt.refreshed->tell(r);
+      }
+    }
+    attempt.cb(std::move(out), r);
+  }
 
   std::shared_ptr<graphql::AuthState> auth_;
   const core::ICrypto& crypto_;

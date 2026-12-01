@@ -10,6 +10,7 @@
 //
 // Everything here runs on a transport that answers by URL, with no network.
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,6 +19,7 @@
 
 #include "crowdy/client.hpp"
 #include "crowdy/game_session.hpp"
+#include "crowdy/graphql/errors.hpp"
 #include "crowdy/graphql/http.hpp"
 #include "test_util.hpp"
 
@@ -237,18 +239,24 @@ void testARefreshAnswerWithoutAnAddressMovesNothing() {
     CHECK_EQ(http->lastUrl(), kOne + "/graphql");
   }
 
-  // A refresh that fails installs nothing and moves nothing.
+  // A refresh that fails installs nothing and moves nothing. (It is sent again twice, since
+  // no answer came; refresh_resend_test has that. The waits are skipped here.)
   auto failing = std::make_shared<RefreshHttp>();
   failing->answer(kTwo);
   failing->down = {"ck-va-1.game.invalid"};
   auto stuck = requestOnly(failing);
+  stuck->portal().setResendWait([](std::int64_t) {});
   domains::AppTokenResponse none;
-  stuck->portal().refreshAsync(
-      [&](graphql::GraphQLOutcome out, domains::AppTokenResponse token) {
-        CHECK(!out.ok());
-        none = std::move(token);
-      });
-  stuck->poll();
+#ifndef CROWDY_NO_EXCEPTIONS
+  try {
+    none = stuck->portal().refresh();
+    CHECK(false);
+  } catch (const graphql::CrowdyNetworkError&) {
+  }
+#else
+  none = stuck->portal().refresh();
+#endif
+  CHECK_EQ(failing->count(&RefreshHttp::Call::refresh), 3);
   CHECK(none.token.empty());
   CHECK_EQ(stuck->getToken(), kOldToken);
   CHECK_EQ(stuck->graphqlClient().endpoint(), kOne + "/graphql");

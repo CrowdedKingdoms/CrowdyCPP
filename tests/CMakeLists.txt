@@ -66,6 +66,12 @@ add_executable(refresh_address_test refresh_address_test.cpp)
 target_link_libraries(refresh_address_test PRIVATE crowdy)
 add_test(NAME refresh_address_test COMMAND refresh_address_test)
 
+# A token refresh whose answer never arrives is sent again (0.96.0). The async cases wait
+# on the dispatcher in real time: about four seconds.
+add_executable(refresh_resend_test refresh_resend_test.cpp)
+target_link_libraries(refresh_resend_test PRIVATE crowdy Threads::Threads)
+add_test(NAME refresh_resend_test COMMAND refresh_resend_test)
+
 add_executable(default_origin_test default_origin_test.cpp)
 target_link_libraries(default_origin_test PRIVATE crowdy)
 add_test(NAME default_origin_test COMMAND default_origin_test)

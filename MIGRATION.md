@@ -15,7 +15,7 @@ below. What it needs from the platform:
 - Nothing newer for the rest: re-discovery from the request path, the rule for a server-named address, the kept
   connections, and no redirects work with any Application API this SDK supported before.
 
-Application API v2.95.1 is on dev and test. Your code needs a change in six cases:
+Application API v2.95.1 is on dev and test. Your code needs a change in seven cases:
 
 - It builds a client that only makes requests (no subscription, no realtime connection) for an app, and that
   client should recover when its API instance goes away. Set `ClientConfig::appId` and `ClientConfig::discoveryUrl`
@@ -33,6 +33,8 @@ Application API v2.95.1 is on dev and test. Your code needs a change in six case
   returned as the response it is. Point `ClientConfig::httpUrl` at the address that answers.
 - It injects an HTTP transport of its own (`ClientConfig::transport` or `asyncTransport`). Switch off redirect
   following in the HTTP stack it wraps, for the reason under "No redirect is followed" below.
+- It reaches the Application API through something that takes more than 5 seconds to make a connection. Raise
+  `ClientConfig::connectTimeoutMs`, or set it to 0 for no connect timeout, as before.
 
 What happened. On December 1, 2026 an API instance was removed while live app tokens still named it. Under direct
 connect an app token's `applicationApiUrl` names one instance, and that instance's name stopped resolving. A game
@@ -102,6 +104,18 @@ What changed:
   that request once more on a new connection. With the 30-second limit that is left to a server that stops
   while it holds a request: one that dies between applying a mutation and answering it can receive that
   mutation twice.
+- **The connection has a timeout of its own (MC-42).** `ClientConfig::timeoutMs` is for the whole request, and
+  it was the only timeout, so a call to an address where nothing answers waited all of it before it counted as
+  a request that got no answer. `ClientConfig::connectTimeoutMs` (5 seconds by default) is the time allowed for
+  the connection alone: the name looked up, the TCP connection made, and the TLS handshake done. When it runs
+  out the call fails as a timeout (`Errc::Timeout`, `CrowdyTimeoutError`) whose message says "before a
+  connection was made". It counts toward the request path's re-discovery, which therefore starts sooner, and
+  it frees the kept connections, as any call that does not reach its address does. The shorter of the two
+  timeouts is used, so the connect timeout is never longer than `timeoutMs`. Set it to 0 for no connect
+  timeout. A slow answer is unchanged: once the connection is made, only `timeoutMs` applies.
+  `GraphQLClientConfig::connectTimeoutMs` is the same for a bare `GraphQLClient`, and a transport you inject
+  receives it in `HttpRequest::connectTimeoutMs`. The subscription socket and the realtime connection keep
+  their own (`SubscriptionOptions::connectTimeoutMs`, `GameSessionOptions::connectTimeoutMs`).
 - **The re-discovery probe waits 10 seconds at most**, or the client's own timeout when that is shorter. It now
   runs on the thread of a request that has just failed, before that request's result is returned or delivered.
 - **A moved `CrowdyClient` keeps working with its connection.** The realtime connection's re-discovery callback
@@ -152,7 +166,10 @@ What changed:
   - `http` or `ws` when the address in use is `https` or `wss`. A client on `http` may still be moved to `http`,
     which is what a local stack does, and any client may be moved to `https` or `wss`;
   - an address with userinfo (`https://name@host`), a backslash, a space, or a control character, a host with
-    a trailing dot or an empty label, and anything that is not `http`, `https`, `ws`, or `wss`.
+    a trailing dot or an empty label, and anything that is not `http`, `https`, `ws`, or `wss`;
+  - a host or port with a percent sign or a character outside ASCII, even the client's own. The rule compares
+    the host as it is written and decodes nothing, and an HTTP stack may decode `%2e` to a dot or convert such
+    a name before it connects. An IPv6 address with a zone id is such a host.
   Until now the WebSocket address of a `WRONG_DATACENTER` answer, of a re-discovery answer, and of a refresh
   answer was not checked at all: only the API address was held to the estate. `moveToDatacenter()` applies the
   rule, so a call of your own with a server's addresses is held to it too. `graphql::mayFollow` is the same

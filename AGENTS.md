@@ -385,8 +385,8 @@ throws and finish `Failed`; `finish()` drops what `onDone` throws.
 `createCrowdyStudioModRunner(appToken)` builds a `GraphQLClient` with its own `AuthState` over
 the client's sync and async transports and dispatcher, at `gql_->endpoint()`; its
 `WRONG_DATACENTER` handler holds the client weakly (never `this`, which a `CrowdyClient` move
-leaves dangling), checks `isSameEstate` and moves only itself. The runner keeps that `AuthState`
-for `setAppToken`.
+leaves dangling), asks `graphql::whyNotMove` about both addresses of the answer (0.96.0) and
+moves only itself. The runner keeps that `AuthState` for `setAppToken`.
 
 ## Fleet sessions (0.94.0)
 
@@ -885,9 +885,25 @@ against the same list on 2026-12-01:
   either fails: a `WRONG_DATACENTER` answer (the handler calls `moveToDatacenter`), a
   re-discovery's answer (the default probe's and a caller's callback's), the fall back to
   the shared origin, a draining event (which re-discovers), and a refresh's address
-  (`followRefreshAddress`). `createCrowdyStudioModRunner(appToken)`'s own handler calls
-  `mayFollow`. `moveEndpoints` has no switch to skip the rule, on purpose: a new path that
-  moves a client goes through it, or calls `whyNotFollow` itself.
+  (`followRefreshAddress`). `moveEndpoints` has no switch to skip the rule, on purpose.
+- **A move is asked about with `graphql::whyNotMove(current, httpUrl, wsUrl)`**, which asks
+  `whyNotFollow` about both addresses and says which was refused. `moveEndpoints` calls it,
+  and so does `createCrowdyStudioModRunner(appToken)`'s own `WRONG_DATACENTER` handler,
+  which moves a GraphQL client of its own and so cannot go through `moveEndpoints`. Until
+  the security review of 2026-12-01 that handler asked `mayFollow` about the API address
+  only and never looked at the WebSocket address the answer named. **A new path that moves
+  a client on a server's word goes through `moveEndpoints` or calls `whyNotMove`; it never
+  writes the two questions out again.** `studio_dock_test` holds the runner's cases.
+- **A host is never decoded: one with a percent sign or a byte outside ASCII is refused**
+  (the security review's medium finding). `estate.hpp` compares host strings, and libcurl
+  decodes a percent-encoded host and converts a name outside ASCII before it connects, so
+  the rule could say yes to a string that is dialed as another peer. Before the fix
+  `https://ck-va-2%2eprod.crowdedkingdoms.com` was followed from the estate
+  (`server_named_address_test` shows it when the check is taken out). The check is on the
+  candidate's whole authority (host and port), it refuses a host to itself as well, and an
+  IPv6 zone id (`%25eth0`) falls under it. CrowdyJS needs none of this: `new URL()`
+  normalizes the host it compares, and `fetch` dials the same parse. Do not add decoding
+  here to "support" such hosts: no address the platform names has one.
 - **What was there before:** `moveToDatacenter()` checked the API address with
   `isSameEstate`, so `WRONG_DATACENTER` and re-discovery were bounded to the estate. It had
   the IP-literal gap and no scheme rule, and it never looked at the WebSocket address: a
@@ -920,6 +936,13 @@ is 0 now and a 3xx is the response (`http_curl_reuse_test`: the second server is
 nothing). The WebSocket transport never set it. `IHttpTransport`'s contract says an
 injected transport must not follow redirects; nothing can check that.
 
+**The transports say what they trust.** `CURLOPT_SSL_VERIFYPEER` 1 and
+`CURLOPT_SSL_VERIFYHOST` 2 are set on every HTTP request (`verifyTls`, beside
+`limitProtocols`) and on every WebSocket dial. They are libcurl's defaults; a kept handle is
+put back to defaults by `curl_easy_reset` between calls, and what a request that carries the
+bearer trusts should not rest on a default (the security review's low finding). No test
+covers it: it would take a TLS server with a certificate the machine does not trust.
+
 **A refresh that got no answer is sent again** (cks-minecraft-mod MC-38's SDK half; it did
 not exist here before this pass). `PortalAPI::refreshBlocking` and `refreshAsyncFrom`:
 `gotNoAnswer`, the token still held (`auth_->token() == held`), the endpoint of the first
@@ -939,6 +962,27 @@ because its async cases wait in real time. `RefreshAttempt` holds the GraphQL cl
 a transport keeps the completion of a request in flight, the completion keeps the attempt,
 and the client keeps the transport, so a strong pointer was a cycle that LeakSanitizer
 found in `async_lifetime_test`. State that an async completion keeps must not own the client.
+
+**When an async refresh's caller is told, and when it is not** (the security review's low
+finding: "an async refresh whose client or scope is gone mid-flight drops its completion").
+Two different things were behind it:
+
+- **The PortalAPI is alive and the refresh cannot go on:** its wait finds no Dispatcher on
+  the client (it was taken off), or no client. These ended with no callback. They now
+  deliver the failure that began the wait (`abandonRefresh`), once. It is safe because
+  both run inside the PortalAPI's `AsyncScope`, so the caller is still there.
+- **The PortalAPI is gone** (its `CrowdyClient` was destroyed while the refresh was in
+  flight or waiting): the callback still does not run, and **this was left on purpose**.
+  The callback is the caller's code and what it captured is the caller's, most often the
+  object that owned the client. Running it after that, even to report a failure, runs it
+  over freed state that the SDK cannot see. `AsyncScope` is that promise for every async
+  call in the SDK (`DomainBase` closes it in its destructor), and a refresh that broke it
+  would be the only call that did. Nothing of the SDK's own is touched either way.
+- Not covered: a Dispatcher that is destroyed, or never drained, with the wait's task in
+  it. A `CrowdyClient` owns its Dispatcher for its life, so this is a bare `GraphQLClient`
+  whose owner swapped Dispatchers and dropped the old one.
+- `refresh_resend_test` holds all three: told once when the Dispatcher is taken off, not
+  told after the PortalAPI is gone, and not told after the whole client is gone.
 
 **Callbacks that outlive a move of the client go through `self_`,** never `this`.
 `installSelfHandlers()` rebinds what lives in `gql_`, `rediscover_` and `subscriptions_`.
@@ -1042,7 +1086,32 @@ assignment's own requests with `connectTimeoutMs = 0` for that reason.
   `std::max` in it.
 - `http_curl_reuse_test` (POSIX) proves reuse by the server's own count of accepted
   connections, and brings calls together with `holdUntilTogether` instead of sleeping. A
-  new case counts connections; it never times a call.
+  new case counts connections; it never times a call. The connect-timeout cases are the
+  exception, since a timeout is a time: each checks a floor well under its timeout and a
+  ceiling of 8 seconds, which is under the 10-second request timeout that a transport
+  without the connect timeout would run to.
+- **The connection has a timeout of its own (cks-minecraft-mod MC-42, ask 4, added
+  2026-12-01 16:30 UTC).** The mod's words: one timeout for the whole request meant a call
+  to an address where nothing answers took all of it, 15 seconds for its players' clients,
+  and on a local pair 140 calls hung 15 seconds each before all 64 clients had moved.
+  `ClientConfig::connectTimeoutMs` → `GraphQLClientConfig::connectTimeoutMs` →
+  `HttpRequest::connectTimeoutMs` → `CURLOPT_CONNECTTIMEOUT_MS` (`limitConnectTime`), 5,000
+  by default (`graphql::kDefaultConnectTimeoutMs`), the shorter of it and the request's
+  timeout, 0 for none. The re-discovery probe and the Studio mod runner's client carry it
+  too. libcurl reports `CURLE_OPERATION_TIMEDOUT` for both timeouts; `didNotReach` tells
+  them apart by `CURLINFO_PRETRANSFER_TIME` 0, so a connect timeout is `Errc::Timeout`
+  (which `gotNoAnswer` counts), says "before a connection was made", and drops the kept
+  handles. It covers the name lookup, the TCP connection and the TLS handshake. The test's
+  listener accepts nothing and says nothing, dialed over `https`: the kernel completes the
+  TCP connection and the handshake is never answered, which is portable. On Linux a second
+  case hangs the TCP connection itself (a listener with a backlog of 0 and connections
+  already waiting, whose next SYN the kernel drops), asked first with a plain `connect` and
+  skipped where a kernel behaves otherwise. `HttpRequest::connectTimeoutMs` is the struct's
+  last member so that positional initialization keeps its meaning. An injected transport
+  is handed the value and nothing checks that it honors it. Seen and left: the HTTP
+  transport does not set `CURLOPT_NOSIGNAL` (the WebSocket one does); with a libcurl built
+  on the synchronous resolver, a timeout during the name lookup uses a signal, as the
+  request's timeout always has.
 - One timing run over TLS, from the build machine against dev's shared origin on 2026-12-01,
   six `{ __typename }` requests in a row through one transport: 43 to 50 ms each with the
   transport of 0.95, and 48 ms for the first and 15 to 16 ms for each of the other five
@@ -1147,6 +1216,10 @@ unpromotable.
   `list` or an admin's `close`, and nothing live has called `voxels().count` or `remove`.
 - The promotion to test and prod needs CrowdyJS 18.42.0 at the destination, and the schema
   check above first.
+- `execGatewayRefusal` (`src/domains/exec.cpp`, where a hub connect token may go; 0.95.0)
+  is a rule of its own that compares hosts with `isSameEstate`. It has no check for a
+  percent sign or a byte outside ASCII in the gateway's host. The security review of
+  2026-12-01 did not name it and this pass did not change it: Michael's call.
 
 ## libcurl WebSockets on Windows (0.95.1)
 

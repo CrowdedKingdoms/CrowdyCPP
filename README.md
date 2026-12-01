@@ -578,7 +578,11 @@ it resolved and its TLS sessions, and drops them when a call does not reach
 its address. A kept connection is used again for 30 seconds after its last
 call (libcurl 7.65.0 and later); after that the next call opens a new one,
 so the transport does not send on a connection the server is about to close
-for its age. It follows no HTTP redirect: a request carries the player's
+for its age. A request waits 5 seconds for its connection by default
+(`ClientConfig::connectTimeoutMs`), apart from `ClientConfig::timeoutMs` for
+the whole request, so a call to an address where nothing answers fails as a
+timeout after that long and counts toward re-discovery; 0 sets no connect
+timeout. It follows no HTTP redirect: a request carries the player's
 token, and a 3xx is returned as the response it is. A transport you inject
 must not follow redirects either. A transport is one pool and one cookie jar: clients that share a
 transport through `ClientConfig::transport` share both. The
@@ -1610,8 +1614,9 @@ platform's
    keeps a client on the endpoint you configured.
 6. An address a server names is followed only when one rule allows it
    (0.96.0, `graphql::whyNotFollow`): it is on the estate the client is on,
-   an IP address is followed only to itself, and a client on `https` or `wss`
-   is never moved to `http` or `ws`. A `WRONG_DATACENTER` answer, a
+   an IP address is followed only to itself, a client on `https` or `wss`
+   is never moved to `http` or `ws`, and a host with a percent sign or a
+   character outside ASCII is refused. A `WRONG_DATACENTER` answer, a
    re-discovery, the fall back to the shared origin, and a refresh's address
    all ask it, for the API address and the WebSocket address. The answer of
    your own `ClientConfig::rediscover` callback is held to it too, as it was

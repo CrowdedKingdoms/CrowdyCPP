@@ -20,8 +20,9 @@
 /// public-suffix lookup, so it is a bound rather than a proof of ownership.
 ///
 /// THE ONE RULE FOR A SERVER-NAMED ADDRESS IS whyNotFollow() (0.96.0). A client is told
-/// where to go by several voices: a WRONG_DATACENTER refusal, the shared origin's answer
-/// to a re-discovery, and the address a token refresh answers. Each moves the client's
+/// where to go by several voices: a WRONG_DATACENTER refusal, a re-discovery's answer (the
+/// shared origin's, or one the caller's own callback passes on), and the address a token
+/// refresh answers. Each moves the client's
 /// requests, its subscription socket, or both, with the player's bearer token on them.
 /// Every such path asks whyNotFollow() before it moves, so the paths cannot drift:
 ///
@@ -30,8 +31,11 @@
 /// 3. The scheme rule: a client on https or wss is not moved to http or ws, where its
 ///    token would travel in the clear.
 ///
-/// An address the caller's own code names (ClientConfig::rediscover, the configuration
-/// itself, GraphQLClient::setEndpoint) is the caller's word and is not asked about here.
+/// The addresses a caller configures (ClientConfig's own URLs) and GraphQLClient::setEndpoint
+/// are the caller's word and are not asked about here. The answer of a caller's
+/// re-discovery callback (ClientConfig::rediscover) IS asked about: CrowdyClient bounded it
+/// to the estate before this rule existed, and it is most often a server's answer passed
+/// on.
 namespace crowdy::graphql {
 
 namespace detail {

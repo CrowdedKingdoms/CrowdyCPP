@@ -1612,8 +1612,9 @@ platform's
    an IP address is followed only to itself, and a client on `https` or `wss`
    is never moved to `http` or `ws`. A `WRONG_DATACENTER` answer, a
    re-discovery, the fall back to the shared origin, and a refresh's address
-   all ask it, for the API address and the WebSocket address. Your own
-   `ClientConfig::rediscover` callback is your word and is followed as given.
+   all ask it, for the API address and the WebSocket address. The answer of
+   your own `ClientConfig::rediscover` callback is held to it too, as it was
+   held to the estate before.
 7. A token refresh that gets no answer is sent again (0.96.0, Application
    API v2.95.0): twice at most, 0.5 and then 2 seconds later, with the token
    still held, to the endpoint of the first send. A refusal is an answer and

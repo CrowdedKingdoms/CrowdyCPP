@@ -143,10 +143,11 @@ What changed:
   answer was not checked at all: only the API address was held to the estate. `moveToDatacenter()` applies the
   rule, so a call of your own with a server's addresses is held to it too. `graphql::mayFollow` is the same
   rule as a yes or no.
-- **Your own re-discovery callback is your word.** An answer from `ClientConfig::rediscover` is followed as
-  given, as the configuration it sits in is. Until now it was held to the estate rule, so a callback could not
-  send a client to an address of your own outside the estate it was on. The rule bounds what a server may ask
-  for. CrowdyJS and CrowdyPy draw the same line.
+- **Your own re-discovery callback is held to the same rule.** An answer from `ClientConfig::rediscover` was
+  held to the estate before this release, and it still is: it goes through `graphql::whyNotFollow` as the
+  shared origin's answer does, for the API address and the WebSocket address. What such a callback answers is
+  most often a server's answer passed on, such as a re-mint's `applicationApiUrl`. The addresses you put in
+  `ClientConfig` yourself are your word and are not checked.
 - **No redirect is followed.** The default HTTP transport used to follow up to five redirects, to any `http` or
   `https` host (from `https`, to any `https` host). Every request carries the player's token, and a sign-in
   carries a password in its body. A 307 or 308 sends the same body to wherever the `Location` header says, and

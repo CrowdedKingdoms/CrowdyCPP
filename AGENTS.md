@@ -880,25 +880,28 @@ against the same list on 2026-12-01:
   CrowdyJS leaves to `new URL()` and this SDK refuses outright, because the HTTP stack is
   whatever an engine injects and stacks disagree about which host such a URL means.
   `http` to `http` stays allowed: local development.
-- **Every path asks it in one place, `CrowdyClient::moveEndpoints(..., serverNamed=true)`,**
-  for the API address and for the WebSocket address when the answer names one, and refuses
-  the whole move when either fails: a `WRONG_DATACENTER` answer (the handler calls
-  `moveToDatacenter`), the default re-discovery's answer, the fall back to the shared
-  origin, a draining event (which re-discovers), and a refresh's address
+- **Every path asks it in one place, `CrowdyClient::moveEndpoints`,** for the API address
+  and for the WebSocket address when the answer names one, and refuses the whole move when
+  either fails: a `WRONG_DATACENTER` answer (the handler calls `moveToDatacenter`), a
+  re-discovery's answer (the default probe's and a caller's callback's), the fall back to
+  the shared origin, a draining event (which re-discovers), and a refresh's address
   (`followRefreshAddress`). `createCrowdyStudioModRunner(appToken)`'s own handler calls
-  `mayFollow`. A new path that moves a client on a server's word goes through
-  `moveEndpoints` with `serverNamed` true, or calls `whyNotFollow` itself.
+  `mayFollow`. `moveEndpoints` has no switch to skip the rule, on purpose: a new path that
+  moves a client goes through it, or calls `whyNotFollow` itself.
 - **What was there before:** `moveToDatacenter()` checked the API address with
   `isSameEstate`, so `WRONG_DATACENTER` and re-discovery were bounded to the estate. It had
   the IP-literal gap and no scheme rule, and it never looked at the WebSocket address: a
   server answer could name an API address on the estate and a socket address anywhere.
-- **The caller's own re-discovery callback is the caller's word and is not bounded**
-  (`ClientConfig::rediscover`; `serverNamed` is false for its answer), as the configuration
-  it sits in is not. CrowdyJS and CrowdyPy do the same. Until 0.96.0 this SDK held it to
-  the estate. `GraphQLClient::setEndpoint` and a bare client's handlers are the caller's
-  too. Not covered, and worth knowing: the addresses a sign-in answer names are used as
-  given to build a client (`gameClientConfig`), and the re-discovery probe goes to
-  `discoveryUrl` as configured.
+- **The caller's own re-discovery callback is bounded too** (`ClientConfig::rediscover`):
+  its answer goes through `moveEndpoints` like the shared origin's. It was held to the
+  estate before 0.96.0 and stays held, now by the whole rule. CrowdyPy bounds it as well;
+  CrowdyJS does not yet, which is a follow-up for CrowdyJS. **A security bound is not
+  loosened to match a sibling** (Michael, 2026-12-01: one commit of this branch did, on a
+  reading of "the caller's word", and the next pass put it back). What IS the caller's
+  word and is not asked about: the URLs in `ClientConfig`, `GraphQLClient::setEndpoint`,
+  and a bare client's own handlers. Not covered, and worth knowing: the addresses a
+  sign-in answer names are used as given to build a client (`gameClientConfig`), and the
+  re-discovery probe goes to `discoveryUrl` as configured.
 - A refusal is logged once for each address (`refusedAddress_`), and every log line this
   pass added names an address by host and port (`named()`), never the URL: a server-named
   URL can carry userinfo or a query.

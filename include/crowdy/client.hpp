@@ -89,10 +89,11 @@ struct ClientConfig {
   /// Must not throw: returning an empty result leaves the client where it is,
   /// on its normal retry.
   ///
-  /// Its answer is your word and is followed as given (0.96.0): the rule that
-  /// bounds an address a server names (graphql::whyNotFollow) is not asked of
-  /// it, as it is not asked of this configuration. Until 0.96.0 the answer was
-  /// held to the estate the client was on.
+  /// Its answer is held to the rule every move is held to
+  /// (graphql::whyNotFollow, 0.96.0): the estate the client is on, an IP
+  /// address only to itself, and never from https or wss to http or ws. It
+  /// was held to the estate before 0.96.0. An answer the rule refuses leaves
+  /// the client where it is.
   graphql::RediscoverFn rediscover;
   /// Consecutive failures before re-discovery runs. A single blip is what
   /// reconnect backoff is for; moving on the first one would relocate clients
@@ -492,10 +493,8 @@ class CrowdyClient {
   /// What moveToDatacenter() and followRefreshAddress() share. `everything` is a move of
   /// the whole client (a live subscription socket reconnects, the realtime connection is
   /// reassigned); without it only the request endpoint and the socket's next address move.
-  /// `serverNamed` holds the addresses to the one rule for an address a server names
-  /// (graphql::whyNotFollow); only the caller's own re-discovery callback moves without it.
-  bool moveEndpoints(const std::string& httpUrl, const std::string& wsUrl, bool everything,
-                     bool serverNamed);
+  /// Every move asks the one rule here (graphql::whyNotFollow), for both addresses.
+  bool moveEndpoints(const std::string& httpUrl, const std::string& wsUrl, bool everything);
   /// Both rediscoverEndpoint() forms. `currentCounts` is the two-argument form's rule that
   /// the address in use is one the caller could not reach.
   RediscoverResult rediscoverFrom(const std::string& appId,

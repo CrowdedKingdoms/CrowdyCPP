@@ -789,13 +789,12 @@ RediscoverResult CrowdyClient::rediscoverFrom(
     // Same-URL is not a move, and reporting one would let a caller believe it had
     // recovered while sitting on the endpoint that just failed.
     //
-    // The shared origin's answer is a server's word and is held to the one rule for a
-    // server-named address (moveEndpoints). An answer from the caller's own callback
-    // (ClientConfig::rediscover: a re-mint, a lookup of the caller's) is the caller's
-    // word, as the configuration itself is, and is followed as given. CrowdyJS and
-    // CrowdyPy draw the same line.
-    const bool moved = moveEndpoints(next.httpUrl, next.wsUrl, /*everything=*/true,
-                                     /*serverNamed=*/!config_.rediscover);
+    // The answer is held to the one rule (moveEndpoints), whoever gave it: the shared
+    // origin, or the caller's own callback (ClientConfig::rediscover). A callback's
+    // answer is most often a server's word passed on (a re-mint's applicationApiUrl),
+    // and it was bounded to the estate before 0.96.0. A bound is not loosened to match
+    // a sibling: CrowdyPy bounds it too, and CrowdyJS does not yet.
+    const bool moved = moveToDatacenter(next.httpUrl, next.wsUrl);
     return finish(moved, !moved);
   }
 
@@ -832,22 +831,23 @@ RediscoverResult CrowdyClient::rediscoverFrom(
 
 bool CrowdyClient::moveToDatacenter(const std::string& httpUrl,
                                     const std::string& wsUrl) {
-  return moveEndpoints(httpUrl, wsUrl, /*everything=*/true, /*serverNamed=*/true);
+  return moveEndpoints(httpUrl, wsUrl, /*everything=*/true);
 }
 
 bool CrowdyClient::moveEndpoints(const std::string& httpUrl, const std::string& wsUrl,
-                                 bool everything, bool serverNamed) {
+                                 bool everything) {
   if (httpUrl.empty()) return false;
   // One move at a time; see moveMutex_.
   std::lock_guard<std::recursive_mutex> moving(*moveMutex_);
-  // THE ONE RULE FOR A SERVER-NAMED ADDRESS (graphql::whyNotFollow, estate.hpp), asked
-  // here so that every voice passes it: a WRONG_DATACENTER answer, a re-discovery's
-  // answer and its fall back to the shared origin, and a token refresh's address. For
-  // the requests' address and, when the answer names one, the socket's: the bearer goes
-  // to both. The move is authenticated, so this bounds what may be ASKED for: the same
-  // estate, an IP literal only to itself, and never from https or wss to http or ws.
-  // Not asked of the caller's own re-discovery callback, which is the caller's word.
-  if (serverNamed) {
+  // THE ONE RULE FOR AN ADDRESS A CLIENT IS MOVED TO (graphql::whyNotFollow, estate.hpp),
+  // asked here so that every voice passes it and none can be added without it: a
+  // WRONG_DATACENTER answer, a re-discovery's answer (the shared origin's, or the caller's
+  // own callback's) and its fall back to the shared origin, and a token refresh's
+  // address. For the requests' address and, when the answer names one, the socket's: the
+  // bearer goes to both. The move is authenticated, so this bounds what may be ASKED for:
+  // the same estate, an IP literal only to itself, and never from https or wss to http or
+  // ws.
+  {
     const std::string current = gql_->endpoint();
     const std::string* refused = &httpUrl;
     std::optional<std::string> why = graphql::whyNotFollow(current, httpUrl);
@@ -965,7 +965,7 @@ bool CrowdyClient::followRefreshAddress(const domains::AppTokenResponse& token) 
     return false;
   }
   // The one rule for a server-named address is asked in moveEndpoints, as for every voice.
-  if (!moveEndpoints(http, ws, /*everything=*/false, /*serverNamed=*/true)) return false;
+  if (!moveEndpoints(http, ws, /*everything=*/false)) return false;
   {
     std::lock_guard<std::recursive_mutex> lock(*moveMutex_);
     refusedAddress_.clear();

@@ -329,11 +329,39 @@ void testLocalDevelopmentStillMoves() {
   CHECK_EQ(plain->graphqlClient().endpoint(), std::string("https://api-2.dev.example.test/graphql"));
 }
 
-void testTheCallersOwnCallbackIsTheCallersWord() {
-  // ClientConfig::rediscover is code the caller wrote (a re-mint through its identity
-  // client, a lookup of its own). Its answer is followed as given, as the configuration it
-  // sits in is: the rule bounds what a SERVER may ask for. CrowdyJS and CrowdyPy draw the
-  // same line.
+void testTheCallersOwnCallbackIsHeldToTheRule() {
+  // ClientConfig::rediscover is code the caller wrote, and what it answers is most often a
+  // server's word passed on (a re-mint's applicationApiUrl). CrowdyClient bounded its answer
+  // to the estate before 0.96.0, and the bound stays: the answer goes through the same rule
+  // as the shared origin's, for both addresses.
+  for (const Refused& refused : refusedFromHttps()) {
+    auto http = std::make_shared<Voices>();
+    ClientConfig config;
+    config.httpUrl = kOne;
+    config.wsUrl = kOneWs;
+    config.appId = kApp;
+    config.transport = http;
+    int asked = 0;
+    config.rediscover = [&asked, refused](const std::string&) {
+      ++asked;
+      graphql::RediscoveredEndpoint next;
+      next.httpUrl = refused.http;
+      next.wsUrl = refused.ws;
+      return next;
+    };
+    CrowdyClient client(std::move(config));
+    client.setToken(kToken);
+    CHECK(!client.rediscoverEndpoint(kApp));
+    const RediscoverResult result = client.rediscoverEndpoint(kApp, {});
+    CHECK(!result.moved);
+    CHECK(result.nowhereElse);
+    CHECK_EQ(asked, 2);
+    checkStayed(client, *http, refused);
+    // Nothing was sent anywhere: the callback is the caller's, and its answer was refused.
+    CHECK_EQ(http->count(), std::size_t{0});
+  }
+
+  // An answer on the estate is followed, as before.
   auto http = std::make_shared<Voices>();
   ClientConfig config;
   config.httpUrl = kOne;
@@ -342,18 +370,14 @@ void testTheCallersOwnCallbackIsTheCallersWord() {
   config.transport = http;
   config.rediscover = [](const std::string&) {
     graphql::RediscoveredEndpoint next;
-    next.httpUrl = "http://own-stack.example.test:8080";
-    next.wsUrl = "ws://own-stack.example.test:8080";
+    next.httpUrl = kTwo;
+    next.wsUrl = kTwoWs;
     return next;
   };
   CrowdyClient client(std::move(config));
   CHECK(client.rediscoverEndpoint(kApp));
-  CHECK_EQ(client.graphqlClient().endpoint(), std::string("http://own-stack.example.test:8080/graphql"));
-  CHECK_EQ(client.websocketEndpoint(), std::string("ws://own-stack.example.test:8080/graphql"));
-  // From there, a server's word is held to the rule again: this address is on another
-  // estate than the one the caller chose.
-  CHECK(!client.moveToDatacenter(kTwo));
-  CHECK_EQ(client.graphqlClient().endpoint(), std::string("http://own-stack.example.test:8080/graphql"));
+  CHECK_EQ(client.graphqlClient().endpoint(), kTwo + "/graphql");
+  CHECK_EQ(client.websocketEndpoint(), kTwoWs + "/graphql");
 }
 
 }  // namespace
@@ -364,7 +388,7 @@ int main() {
   testTheFallBackToTheSharedOriginIsHeldToTheRule();
   testARefreshAnswerIsHeldToTheRule();
   testLocalDevelopmentStillMoves();
-  testTheCallersOwnCallbackIsTheCallersWord();
+  testTheCallersOwnCallbackIsHeldToTheRule();
   std::puts("server_named_address_test OK");
   return 0;
 }

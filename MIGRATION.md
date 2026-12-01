@@ -2,9 +2,20 @@
 
 ## 0.96.0 A client whose requests get no answer finds another address, and connections are kept
 
-Pinned to CrowdyJS 18.41.0, the same as 0.95.1, and it needs no newer platform release. The rule for a token
-refresh's address is meant for Application API v2.95.1 and later, and is harmless with an earlier one. CrowdyJS
-18.41.0 and CrowdyPy 0.41.0 do not carry these changes. Your code needs a change in five cases:
+Pinned to CrowdyJS 18.42.0 (`dev/v18.42.0`), which carries the same changes with the two differences named
+below. What it needs from the platform:
+
+- Application API v2.95.0 for the calls that release adds: `fleetSessions().list`, an organization admin's
+  `fleetSessions().close`, `voxels().count`, `voxels().remove`, and `voxels().removeUntilComplete`. The same
+  release makes a repeated token refresh safe, which the refresh resend relies on.
+- Application API v2.95.0 for `admin().managedPlayers().settings()`, which now selects `fleetSessionsOpen`. An
+  earlier Application API refuses the selection. This is the one call whose requirement rose.
+- Application API v2.95.1 for the rule that a client uses the address its token refresh answers. The rule is
+  harmless with an earlier Application API.
+- Nothing newer for the rest: re-discovery from the request path, the rule for a server-named address, the kept
+  connections, and no redirects work with any Application API this SDK supported before.
+
+Application API v2.95.1 is on dev and test. Your code needs a change in six cases:
 
 - It builds a client that only makes requests (no subscription, no realtime connection) for an app, and that
   client should recover when its API instance goes away. Set `ClientConfig::appId` and `ClientConfig::discoveryUrl`
@@ -14,7 +25,10 @@ refresh's address is meant for Application API v2.95.1 and later, and is harmles
   `connectAttempts`, which waits for you.
 - It must not move because requests failed. Set `ClientConfig::rediscoverAfterFailures = 0`, which switches off
   the request path's count and the subscription socket's. A client with no `discoveryUrl` and no `rediscover`
-  callback never re-discovers, as before.
+  callback never re-discovers, as before. To keep a client on its endpoint when a token refresh answers another
+  address, set `ClientConfig::followRefreshAddress = false`.
+- It reads `admin().managedPlayers().settings()` against an Application API before v2.95.0. Move that tier to
+  v2.95.0 first, or stay on 0.95.1 there.
 - It relies on the default HTTP transport following a redirect. The transport follows none now, and a 3xx is
   returned as the response it is. Point `ClientConfig::httpUrl` at the address that answers.
 - It injects an HTTP transport of its own (`ClientConfig::transport` or `asyncTransport`). Switch off redirect
@@ -170,6 +184,39 @@ What changed:
   a resend after a lost answer is refused, which is the failure you had before. Every other mutation is still
   sent once. `RequestOptions::endpoint` is how a request names the endpoint it goes to, and
   `graphql::throwOutcome(outcome)` throws what `request()` throws for a failed outcome.
+- **The switch for a refresh's address.** `ClientConfig::followRefreshAddress` is true by default, as CrowdyJS's
+  `followRefreshAddress` is. Set it false and a refresh installs its token and moves nothing. A call of your own
+  to `CrowdyClient::followRefreshAddress(token)` still follows.
+- **The open fleet sessions, and an admin's close (Application API v2.95.0).** `fleetSessions().list(orgId,
+  appId)` answers the organization's open sessions as `FleetSessionListing` values: the session's `gameTokenId`,
+  its app, the id of the org token that opened it, `maxPlayers`, and when it was opened, last refreshed, and
+  when it expires. No answer carries a session's token. Leave `appId` empty for every app of the organization.
+  Two callers may list: an org token with the `fleet:session` scope, for its own organization, and an admin of
+  the organization with a session that holds `manage_players`. `fleetSessions().close(appId, gameTokenId)` now
+  takes that admin's session as well, and with it ends any session of the organization in the app, whichever
+  org token opened it. A game server that is killed leaves its session open: `list` finds it, and an admin's
+  `close` ends it. With an org token, `close` still ends only a session that token opened.
+- **How many fleet sessions are open.** `admin().managedPlayers().settings()` answers `fleetSessionsOpen` beside
+  `maxFleetSessions`.
+- **Counting and removing recorded voxel edits (Application API v2.95.0).** `voxels().count(selection)` counts
+  an app's recorded edits and the chunks that hold them, for the whole app, a box of chunks, a time window, or
+  a box and a window. `voxels().remove(input)` removes them (`deleteVoxelUpdates`; CrowdyJS calls it `delete`,
+  which C++ cannot). It is a dry run unless the input says `dryRun: false`, and `dryRun: false` cannot be
+  undone. One call removes for a bounded time and answers `complete: false` when edits are left.
+  `voxels().removeUntilComplete(input, maxCalls)` calls it again with the same input until the answer is
+  complete or `maxCalls` calls were made (40 by default, `kVoxelUpdatesDeleteMaxCalls`), and answers a
+  `VoxelUpdatesDeletion` with the totals. All three need `manage_apps` on the app. `count` and `remove` have
+  `Async` forms; `removeUntilComplete` blocks, so an event loop calls `removeAsync` until `complete`.
+- **Where CrowdyJS 18.42.0 differs.** A CrowdyJS client moves nothing on a refresh while its realtime
+  connection is wanted, because its requests and its socket share an instance. A native client's requests move,
+  and its sockets stay. CrowdyJS follows the answer of the caller's own re-discovery callback as given; this
+  SDK holds it to the rule for a server-named address, as it held it to the estate before.
+- **Documents written in the headers, for now.** This SDK generates its GraphQL documents against the
+  published schema, which does not carry the fields Application API v2.95.0 added. The four documents that
+  name them are written in the headers until it does: `FleetSessionsAPI::kFleetSessionsDocument`,
+  `VoxelsAPI::kVoxelUpdateCountDocument`, `VoxelsAPI::kDeleteVoxelUpdatesDocument`, and
+  `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument`. They are CrowdyJS 18.42.0's documents, as written.
+  Your calls do not change when they move to the generated set.
 - **CrowdyPy** binds the replication `Connection`, `WorldSession`, and their wrapper seams. None of them
   changed, so re-vendoring at this release changes nothing it binds.
 

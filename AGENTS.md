@@ -1049,32 +1049,102 @@ assignment's own requests with `connectTimeoutMs = 0` for that reason.
   with the pool. It is the only evidence of reuse over TLS, and it is kept here, out of
   README and MIGRATION.
 
-**Parity.** CrowdyJS 18.41.0 has the request-path gap (its `GraphQLClient` throws and asks
-nobody; `SubscriptionManager` alone re-discovers) and no SDK path of its own that asks for a
-realtime server. CrowdyPy 0.41.0 has both gaps (`domains/udp.py` re-discovers and asks again
-on any `CrowdyError`; nothing but that path calls `rediscover_endpoint`). The matrix reads from
-CrowdyJS toward this SDK, so the new surface is the `request-path-rediscovery` entry of
-`NATIVE_FIRST_SURFACES`: it goes stale when CrowdyJS's `src/client.ts` names re-discovery or
-an unreachable endpoint, and is then replaced by `CROSS_CUTTING_BEHAVIORS` entries for what
-CrowdyJS does. The pin did not move.
+**The switch.** `ClientConfig::followRefreshAddress` (default true) is CrowdyJS's
+`followRefreshAddress`: false installs a refresh's token and moves nothing. The automatic
+paths read it (the portal's handler, both gameplay refreshes); a caller's own
+`followRefreshAddress(token)` is not stopped by it.
 
-**What the 0.96.0 pass did, and what is left** (2026-12-01):
+**The release pass of 2026-12-01: the pin, the schema, and what is written in headers.**
 
-- Run the parity tools against a CrowdyJS checkout that is at the pin. A sibling checkout
-  on a feature branch is refused ("parity target mismatch"): clone it elsewhere, check out
-  the pinned commit, `npm ci && npm run build`, and set `CROWDYJS_PATH`.
+- The pin is CrowdyJS 18.42.0 (`dev/v18.42.0`, eaf8792). The parity tools ran against a
+  clone at that tag in `/tmp`, built there, with `CROWDYJS_PATH` set: a sibling checkout on
+  another branch is refused ("parity target mismatch"), and `/tmp` does not last.
+- `schema.gql` is the published SDL again (`npm run schema:drift` said it had moved:
+  v2.91.0's `newOrganizationGraceDays`, an operator's field that nothing here selects). The
+  docs site serves the SDL of Application API v2.94.0; dev and test run v2.95.1.
+- **CrowdyJS 18.42.0's schema is ahead of the published one by what v2.95.0 added**, nine
+  differences: the roots `fleetSessions`, `voxelUpdateCount` and `deleteVoxelUpdates`, their
+  inputs and answers (`FleetSessionInfo`, `VoxelUpdateSelectionInput`, `VoxelUpdateCount`,
+  `DeleteVoxelUpdatesInput`, `DeleteVoxelUpdatesResult`) and
+  `OrgManagedPlayerSettings.fleetSessionsOpen`. They are a dated group in `SCHEMA_BASELINE`
+  (three `classifySchema` blocks, "2026-12-01, CrowdyCPP 0.96.0"), every one `COVERED`,
+  as 0.94.0's fleet group was.
+- **They are covered because the calls are wrapped from documents written in the headers**
+  (0.94.0's way; codegen validates `operations/` against `schema.gql`, so a document that
+  names a field the published SDL lacks cannot be generated, and a generated file is never
+  edited by hand): `FleetSessionsAPI::kFleetSessionsDocument` (`list`),
+  `VoxelsAPI::kVoxelUpdateCountDocument` and `kDeleteVoxelUpdatesDocument` (`count`,
+  `remove`, `removeUntilComplete`), and `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument`
+  (the generated settings document with `fleetSessionsOpen`). Each is CrowdyJS 18.42.0's
+  document, as written. The root scan and the audience test read `R"gql(...)gql"` constants.
+  `settings()` therefore needs Application API v2.95.0 now, as CrowdyJS 18.42.0's does.
+- The audience was read in cks-game-api at `origin/dev` before wrapping: `fleetSessions` is
+  behind `OrgTokenAuthGuard` (an org token, or an organization admin's session), and the two
+  voxel fields behind `manage_apps` on the app. None is an operator's.
+- `voxels().remove` and `removeUntilComplete` are CrowdyJS's `delete` and
+  `deleteUntilComplete` (`METHOD_ALIASES`; `delete` is a C++ keyword).
+  `removeUntilComplete` has no async twin (`ASYNC_TWIN_WAIVERS`: a blocking loop, as
+  `waitForBuild`). Its comments and MIGRATION give no figure for how long one call removes
+  or how many chunks it announces: those are the platform's to change.
+- `fleetSessions().close` had no guard here to change (CrowdyJS's page guard is a browser
+  exclusion): its comments now say an organization admin's session may end any session of
+  the organization (Application API v2.95.0).
+- The two `NATIVE_FIRST_SURFACES` entries went stale at the re-pin, as written, and are
+  gone. In their place: `src/estate.ts` and `src/unreachable-addresses.ts` in
+  `CROSS_CUTTING_EXPORT_MODULES`, two more exports mapped (`REDISCOVER_PROBE_TIMEOUT_MS` to
+  `graphql::kRediscoverProbeTimeoutMs`, `assertOrganizationServerForOrgToken` a browser
+  exclusion), and eleven `CROSS_CUTTING_BEHAVIORS` entries with markers
+  (`request-path-unreachable-count`, `request-names-its-endpoint`, `got-no-answer`,
+  `request-path-rediscovery`, `request-only-client-app-id`, `rediscover-callers-callback`,
+  `refresh-answer-address`, `follow-refresh-address-switch`, `refresh-resend`,
+  `voxel-updates-delete-max-calls`, `fleet-session-listing`). Two of them record a
+  difference kept on purpose: CrowdyJS moves nothing on a refresh while its realtime
+  connection is wanted (its requests and its socket share an instance), and CrowdyJS
+  follows its caller's re-discovery callback as given.
+
+**What to do when the published schema has v2.95** (the docs reach prod; it needs the
+operator's go-ahead). Until then, run `npm run schema:drift` before a release and before a
+promotion: once the SDL carries these fields the dated group is stale, the gate refuses
+(`stale=9`), and `promote.mjs` stops at `parity:repin`, which is what made 0.94.0
+unpromotable.
+
+1. Check the served SDL after the docs site's production deploy, not at its tag:
+   `curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c deleteVoxelUpdates`
+   must be above 0, then `npm run schema:drift`.
+2. `node scripts/schema-sync.mjs && node scripts/codegen.mjs`.
+3. Delete the dated group from `SCHEMA_BASELINE` in `tools/parity/parity.mjs` (the three
+   `classifySchema` blocks under "2026-12-01, CrowdyCPP 0.96.0") and leave a note in its
+   place, as the fleet group's.
+4. Move the four documents to `operations/`, copied from the pinned CrowdyJS: the
+   `FleetSessions` query into `operations/fleetSessions/FleetSessions.graphql`,
+   `operations/voxels/VoxelUpdateCount.graphql`, `operations/voxels/DeleteVoxelUpdates.graphql`,
+   and `fleetSessionsOpen` into the settings query of
+   `operations/managedPlayers/ManagedPlayers.graphql`. Run `node scripts/codegen.mjs`.
+5. Make the header constants aliases of the generated ones, under the names 0.96.0
+   published (`FleetSessionsAPI::kFleetSessionsDocument`,
+   `VoxelsAPI::kVoxelUpdateCountDocument`, `kDeleteVoxelUpdatesDocument`,
+   `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument`), as 0.94.1 did for the fleet
+   documents. `managed_players_test` compares the settings document with the generated one
+   plus the field: it becomes an equality.
+6. `node tools/parity/parity.mjs --crowdyjs <checkout at the pin> --strict --write docs/parity-matrix.md`,
+   `npm run check:release`, the builds and `ctest`.
+7. Generated headers ship, so that is a patch version (0.96.1), as 0.94.1 was.
+
+**What is left after the 0.96.0 pass** (2026-12-01):
+
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.96`),
   a CODEOWNERS path, as every minor bump does.
-- Left: cks-docs has nothing on `ClientConfig::appId`, the request path's re-discovery, the
-  fall back to the shared origin, the address a refresh answers or the kept connections; CrowdyJS 18.41.0 and CrowdyPy
-  0.41.0 carry none of it, and whatever they add should agree with this SDK on three
-  points: every answered refusal of an assignment is returned, whatever its code; an answer
-  naming an address that failed is not followed; and a refresh answer's address moves the
-  requests and leaves a working socket (CrowdyJS moves nothing on a refresh while its
-  realtime connection is live, because its requests and its socket must share an instance;
-  a native client has no such tie); nobody has run this against a tier with an instance
-  removed or draining, or against Application API v2.95.1 (the proof is the fake transports
-  and the loopback server, one timing run and the idle measurement against dev).
+- cks-docs has nothing on `ClientConfig::appId`, the request path's re-discovery, the fall
+  back to the shared origin, the address a refresh answers, the rule for a server-named
+  address or the kept connections.
+- CrowdyJS follows its caller's re-discovery callback as given; holding it to the rule is a
+  follow-up for CrowdyJS. CrowdyPy re-vendors at `dev/v0.96.0`.
+- Nobody has run this against a tier with an instance removed or draining, or against
+  Application API v2.95.1 (the proof is the fake transports and the loopback server, one
+  timing run and the idle measurement against dev). `e2e_fleet_session` has no step for
+  `list` or an admin's `close`, and nothing live has called `voxels().count` or `remove`.
+- The promotion to test and prod needs CrowdyJS 18.42.0 at the destination, and the schema
+  check above first.
 
 ## libcurl WebSockets on Windows (0.95.1)
 

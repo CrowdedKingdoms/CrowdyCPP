@@ -66,6 +66,14 @@ int main() {
   options.endpoint = "https://ck-va.prod.example.test/graphql";
   if (crowdy::domains::kAppTokenRefreshResendWaitsMs.size() != 2) return 1;
 
+  // 18.42.0's additions: the switch, the open fleet sessions, and recorded voxel edits.
+  if (!crowdy::ClientConfig{}.followRefreshAddress) return 1;
+  if (crowdy::domains::kVoxelUpdatesDeleteMaxCalls != 40) return 1;
+  const crowdy::domains::FleetSessionListing listing;
+  const crowdy::domains::VoxelUpdatesDeletion deletion;
+  if (listing.maxPlayers != 0 || deletion.complete || deletion.edits != "0") return 1;
+  if (crowdy::graphql::kRediscoverProbeTimeoutMs != 10000) return 1;
+
   crowdy::ClientConfig requestOnly;
   requestOnly.appId = "107209219611648";
   const crowdy::RediscoverResult none;

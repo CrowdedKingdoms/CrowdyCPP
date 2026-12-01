@@ -41,6 +41,16 @@ struct RequestOptions {
   /// Cancel the request from any thread (see CancelToken). The client's timeout
   /// still applies; a token never replaces it.
   std::optional<CancelToken> cancel;
+  /// Send this request to this GraphQL endpoint, whatever the client's own endpoint is by
+  /// then (0.96.0); empty, the client's. For a request that is sent again and must go where
+  /// its first send went: PortalAPI::refresh sends a lost refresh again this way, with the
+  /// token it still holds. A WRONG_DATACENTER refusal is still followed once, to the
+  /// endpoint the client moved to. Its outcome counts toward the unreachable count only
+  /// while this is still the client's endpoint.
+  ///
+  /// The `= {}` keeps `RequestOptions{token}`, which callers wrote while this struct had
+  /// one member, free of -Wmissing-field-initializers.
+  std::string endpoint = {};
 };
 
 /// Non-throwing result of an operation, the async twin of request(). ok() means
@@ -59,6 +69,43 @@ struct GraphQLOutcome {
 };
 
 using GraphQLCallback = std::function<void(GraphQLOutcome)>;
+
+/// Whether a failed request got no answer from the Application API at all (0.96.0): it
+/// failed on the network, it timed out, what came back was not GraphQL (a body that does
+/// not parse or carries neither data nor errors, unless it was over the response limit), or
+/// a gateway in front of the API answered 502, 503 or 504 with no GraphQL errors in the
+/// body. A refusal is an answer, PLATFORM_BUSY included and whatever HTTP status it came
+/// with, and so is any other HTTP status and the caller's own cancellation.
+///
+/// CrowdyJS's gotNoAnswer and CrowdyPy's got_no_answer; change the three together. It is
+/// the rule for three things: the requests in a row an endpoint did not answer
+/// (GraphQLClient::setUnreachableHandler), a realtime-server assignment that is worth one
+/// re-discovery, and the one mutation the SDK sends again (PortalAPI::refresh). Narrower
+/// than detail::isDroppedRead, which also reads a busy refusal and any 5xx again.
+inline bool gotNoAnswer(const GraphQLOutcome& outcome) {
+  switch (outcome.kind) {
+    case GraphQLErrorKind::Network:
+    case GraphQLErrorKind::Timeout:
+      return true;
+    case GraphQLErrorKind::Protocol:
+      return outcome.status.code != Errc::ResponseTooLarge;
+    case GraphQLErrorKind::Http:
+      return outcome.httpStatus == 502 || outcome.httpStatus == 503 || outcome.httpStatus == 504;
+    case GraphQLErrorKind::None:
+    case GraphQLErrorKind::GraphQL:
+    case GraphQLErrorKind::Cancelled:
+      break;
+  }
+  return false;
+}
+
+#ifndef CROWDY_NO_EXCEPTIONS
+/// Throw what GraphQLClient::request() throws for this failed outcome (0.96.0): for code
+/// that makes its attempts with requestOutcome() and reports the last one as request()
+/// would (PortalAPI::refresh, which sends a lost refresh again). Call it only when
+/// !outcome.ok().
+[[noreturn]] void throwOutcome(const GraphQLOutcome& outcome);
+#endif
 
 /// What the request path tells its unreachable handler (0.96.0): the endpoint a run of
 /// requests did not reach.
@@ -208,10 +255,12 @@ class GraphQLClient {
   /// only made requests failed every one of them for as long as it lived, because nothing on
   /// the request path ever asked where else to go. This is the request path's own signal.
   ///
-  /// What counts: a request that got no answer (GraphQLErrorKind::Network or Timeout; for
-  /// getOutcome/getAsync a transport failure other than a cancellation or an oversized
-  /// body). Any answer, whatever its HTTP status or its GraphQL errors, starts the count
-  /// again: the endpoint is there. A cancelled request says nothing either way. The outcome
+  /// What counts: a request that got no answer from the Application API (gotNoAnswer(): a
+  /// network failure, a timeout, a body that is not GraphQL, or a gateway's 502, 503 or 504
+  /// with no GraphQL errors; for getOutcome/getAsync a transport failure other than a
+  /// cancellation or an oversized body). Any answer starts the count again, a refusal
+  /// with a 5xx status included: the API is there. A cancelled request says nothing either
+  /// way. The outcome
   /// of a request sent to an endpoint the client has since left is ignored, and setEndpoint()
   /// starts the count again.
   ///

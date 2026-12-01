@@ -712,13 +712,18 @@ void testUnreachableRequestsAreCounted() {
 }
 
 void testAnAnswerStartsTheCountAgain() {
-  // Every kind of answer: data, a GraphQL refusal, an HTTP status with no JSON, a body that
-  // does not parse, and one over the response limit. Something at the endpoint said them.
+  // Every kind of answer the Application API gives: data, a refusal (with a 5xx status too:
+  // the API's busy answer is a 503 that carries GraphQL errors), an HTTP status that is not
+  // a gateway's, and a body over the response limit.
   const std::vector<HttpOutcome> answers = {
       httpOk(200, R"({"data":{"ok":true}})"),
       httpOk(503, R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryAfterMs":1300}}]})"),
-      httpOk(502, "<html>Bad Gateway</html>"),
-      httpOk(200, "not json"),
+      httpOk(502, R"({"errors":[{"message":"upstream","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]})"),
+      httpOk(200, R"({"errors":[{"message":"no","extensions":{"code":"FORBIDDEN"}}]})"),
+      httpOk(500, "<html>Internal Server Error</html>"),
+      httpOk(401, "Unauthorized"),
+      httpOk(404, "Not Found"),
+      httpOk(429, "Too Many Requests"),
       HttpOutcome{Errc::ResponseTooLarge, {}, "HTTP response larger than 64 bytes"},
   };
   for (const HttpOutcome& answered : answers) {
@@ -760,6 +765,87 @@ void testAnAnswerStartsTheCountAgain() {
   http->answer = [](const HttpRequest&) { return unresolved(); };
   (void)client->requestOutcome("query", JVal());
   CHECK_EQ(calls, 1);  // the two before the cancellations, and this one
+}
+
+// A gateway in front of the API answers 502, 503 or 504 with no GraphQL errors when the API
+// behind it is not there: the request did not reach the Application API, and it counts as a
+// network failure does (gotNoAnswer, as CrowdyJS and CrowdyPy count it). So does a body
+// that is not GraphQL at all.
+void testAGatewaysAnswerIsNoAnswer() {
+  const std::vector<HttpOutcome> none = {
+      httpOk(502, "<html>502 Bad Gateway</html>"),
+      httpOk(503, "Service Unavailable"),
+      httpOk(504, ""),
+      httpOk(503, R"({"message":"no healthy upstream"})"),  // JSON, and no GraphQL errors in it
+      httpOk(200, "<html>captive portal</html>"),
+      httpOk(200, R"({"hello":"world"})"),
+  };
+  for (const HttpOutcome& gateway : none) {
+    auto http = std::make_shared<ScriptedTransport>();
+    http->answer = [&](const HttpRequest&) { return gateway; };
+    auto client = makeClient(http);
+    int calls = 0;
+    client->setUnreachableHandler(3, [&](const UnreachableEndpoint&) { ++calls; });
+    const GraphQLOutcome first = client->requestOutcome("query", JVal());
+    CHECK(!first.ok());
+    CHECK(gotNoAnswer(first));
+    (void)client->requestOutcome("query", JVal());
+    CHECK_EQ(calls, 0);
+    (void)client->requestOutcome("query", JVal());
+    CHECK_EQ(calls, 1);
+  }
+
+  // The rule itself, kind by kind.
+  const auto outcomeOf = [](HttpOutcome http) {
+    auto transport = std::make_shared<ScriptedTransport>();
+    transport->answer = [http](const HttpRequest&) { return http; };
+    return makeClient(transport)->requestOutcome("query", JVal());
+  };
+  CHECK(gotNoAnswer(outcomeOf(unresolved())));
+  CHECK(gotNoAnswer(outcomeOf(timedOut())));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(200, R"({"data":{"ok":true}})"))));
+  CHECK(!gotNoAnswer(outcomeOf(
+      httpOk(503, R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryAfterMs":1300}}]})"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(504, R"({"errors":[{"message":"slow"}]})"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(500, "oops"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(501, "oops"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(505, "oops"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(429, "slow down"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(403, "no"))));
+  CHECK(!gotNoAnswer(outcomeOf(HttpOutcome{Errc::ResponseTooLarge, {}, "too large"})));
+  CHECK(!gotNoAnswer(outcomeOf(HttpOutcome{Errc::Cancelled, {}, "cancelled"})));
+}
+
+// RequestOptions::endpoint: a request that names its own endpoint goes there whatever the
+// client's is, and says nothing about the client's endpoint unless it is the same one.
+void testARequestCanNameItsEndpoint() {
+  auto http = std::make_shared<ScriptedTransport>();
+  http->answer = [](const HttpRequest& request) {
+    return request.url == "http://first/graphql" ? unresolved() : httpOk(200, R"({"data":{"ok":true}})");
+  };
+  auto client = makeClient(http);
+  CHECK(client->setEndpoint("http://moved/graphql"));
+  int calls = 0;
+  client->setUnreachableHandler(1, [&](const UnreachableEndpoint&) { ++calls; });
+  RequestOptions first;
+  first.endpoint = "http://first/graphql";
+  CHECK(client->requestOutcome("query", JVal(), {}, first).kind == GraphQLErrorKind::Network);
+  CHECK_EQ(http->urls.back(), std::string("http://first/graphql"));
+  CHECK_EQ(calls, 0);  // not the client's endpoint: not counted against it
+  CHECK(client->requestOutcome("query", JVal()).ok());
+  CHECK_EQ(http->urls.back(), std::string("http://moved/graphql"));
+  // Async, the same.
+  GraphQLOutcome asyncOut;
+  client->requestAsync("query", JVal(), {}, first, [&](GraphQLOutcome out) { asyncOut = std::move(out); });
+  CHECK(asyncOut.kind == GraphQLErrorKind::Network);
+  CHECK_EQ(http->urls.back(), std::string("http://first/graphql"));
+  CHECK_EQ(calls, 0);
+  // Named and the same as the client's: counted.
+  RequestOptions same;
+  same.endpoint = "http://moved/graphql";
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  (void)client->requestOutcome("query", JVal(), {}, same);
+  CHECK_EQ(calls, 1);
 }
 
 void testAMoveStartsTheCountAgainAndLateOutcomesAreIgnored() {
@@ -1006,6 +1092,8 @@ int main() {
   testSetEndpointReportsWhetherItMoved();
   testUnreachableRequestsAreCounted();
   testAnAnswerStartsTheCountAgain();
+  testAGatewaysAnswerIsNoAnswer();
+  testARequestCanNameItsEndpoint();
   testAMoveStartsTheCountAgainAndLateOutcomesAreIgnored();
   testTheHandlerRunsOnceForFailuresThatArriveTogether();
   testTheHandlerMovesTheClientBeforeTheNextRequest();

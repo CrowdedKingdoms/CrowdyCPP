@@ -160,6 +160,8 @@ HttpOutcome settleHttp(HttpOutcome http, const std::optional<CancelToken>& cance
   return http;
 }
 
+}  // namespace
+
 #ifndef CROWDY_NO_EXCEPTIONS
 [[noreturn]] void throwOutcome(const GraphQLOutcome& out) {
   switch (out.kind) {
@@ -180,8 +182,6 @@ HttpOutcome settleHttp(HttpOutcome http, const std::optional<CancelToken>& cance
   throw CrowdyProtocolError("unknown GraphQL failure");
 }
 #endif
-
-}  // namespace
 
 bool GraphQLClient::applyDatacenterRedirect(const GraphQLOutcome& outcome,
                                             std::string_view requestUrl) {
@@ -231,22 +231,12 @@ bool GraphQLClient::applyDatacenterRedirect(const GraphQLOutcome& outcome,
 }
 
 GraphQLClient::Reach GraphQLClient::reachOf(const GraphQLOutcome& outcome) {
-  switch (outcome.kind) {
-    case GraphQLErrorKind::Network:
-    case GraphQLErrorKind::Timeout:
-      return Reach::Unreachable;
-    // The caller's own token: it says nothing of the endpoint, either way.
-    case GraphQLErrorKind::Cancelled:
-      return Reach::Unknown;
-    // Data, a GraphQL refusal, an HTTP status, a body that does not parse or is too large:
-    // something at the endpoint answered.
-    case GraphQLErrorKind::None:
-    case GraphQLErrorKind::Http:
-    case GraphQLErrorKind::GraphQL:
-    case GraphQLErrorKind::Protocol:
-      break;
-  }
-  return Reach::Answered;
+  // The caller's own token: it says nothing of the endpoint, either way.
+  if (outcome.kind == GraphQLErrorKind::Cancelled) return Reach::Unknown;
+  // The one rule (gotNoAnswer): nothing came back, or what came back was a gateway's and
+  // not the API's. Data, a GraphQL refusal with any status, any other HTTP status and a
+  // body over the limit are the API's answer.
+  return gotNoAnswer(outcome) ? Reach::Unreachable : Reach::Answered;
 }
 
 GraphQLClient::Reach GraphQLClient::reachOf(const HttpOutcome& outcome) {
@@ -309,7 +299,7 @@ HttpRequest GraphQLClient::buildHttpRequest(std::string_view document, const JVa
                                             std::string_view operationName,
                                             const RequestOptions& options) const {
   HttpRequest req;
-  req.url = endpoint();
+  req.url = options.endpoint.empty() ? endpoint() : options.endpoint;
   req.body = requestBody(document, variables, operationName);
   req.timeoutMs = config_.timeoutMs;
   req.maxResponseBytes = config_.maxResponseBytes;
@@ -353,7 +343,10 @@ GraphQLOutcome GraphQLClient::requestOutcome(std::string_view document, const JV
     // Authorization; the shared AuthState may hold a different caller's bearer
     // by now.
     const std::string sentAuthorization = authorizationOf(req);
-    req = buildHttpRequest(document, variables, operationName, options);
+    // To where the client moved, also for a request that named its own endpoint.
+    RequestOptions moved = options;
+    moved.endpoint.clear();
+    req = buildHttpRequest(document, variables, operationName, moved);
     setAuthorization(req, sentAuthorization);
     out = settle(outcomeFromHttp(sendInline(req), config_.maxResponseBytes), req);
     noteReach(req.url, reachOf(out), out.errorMessage);
@@ -427,6 +420,8 @@ void GraphQLClient::requestAsyncAttempt(std::string document,
         cb = std::move(cb)](GraphQLOutcome out) mutable {
     noteReach(sentUrl, reachOf(out), out.errorMessage);
     if (!isRetry && !out.ok() && applyDatacenterRedirect(out, sentUrl)) {
+      // To where the client moved, also for a request that named its own endpoint.
+      options.endpoint.clear();
       requestAsyncAttempt(document, variables, operationName, options, std::move(cb),
                           true, std::move(sentAuthorization));
       return;

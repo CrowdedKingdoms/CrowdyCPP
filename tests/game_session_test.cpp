@@ -419,8 +419,13 @@ void testAnAnsweredRefusalIsNotAskedAgain() {
                 503, "PLATFORM_BUSY", 1300},
         Refusal{R"({"errors":[{"message":"No available servers found","extensions":{"code":"UNAVAILABLE"}}]})",
                 200, "UNAVAILABLE", 0},
-        // An answer without a code is still an answer: a status alone, and no server named.
-        Refusal{"<html>502 Bad Gateway</html>", 502, "", 0},
+        // A refusal that arrives with a gateway's status is still the API's: it carries
+        // GraphQL errors.
+        Refusal{R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryable":true,"blame":"PLATFORM","retryAfterMs":700}}]})",
+                502, "PLATFORM_BUSY", 700},
+        // An answer without a code is still an answer: a status that is not a gateway's,
+        // and no server named.
+        Refusal{"<html>500 Internal Server Error</html>", 500, "", 0},
         Refusal{R"({"data":{"serverWithLeastClients":null}})", 200, "", 0}}) {
     auto http = std::make_shared<AssignmentHttp>();
     http->refuseFirst = 5;
@@ -503,6 +508,21 @@ void testAnUnansweredAssignmentRediscoversOnce() {
   CHECK(failed.failure.code.empty());
   CHECK_EQ(failed.failure.retryAfterMs, 0);
   CHECK(failed.failure.message.find("Could not resolve hostname") != std::string::npos);
+
+  // A gateway's 502, 503 or 504 with no GraphQL errors is no answer from the Application
+  // API either (graphql::gotNoAnswer): the assignment asks where to go and retries once.
+  for (const int status : {502, 503, 504}) {
+    auto gateway = std::make_shared<AssignmentHttp>();
+    gateway->refuseFirst = 1;
+    gateway->refusal = "<html>" + std::to_string(status) + "</html>";
+    gateway->refusalStatus = status;
+    gateway->bootstrapNames = "https://ck-or-2.game.invalid";
+    GameSession through = startGameSession(appToken(), assignedOnly(gateway));
+    CHECK(through.ok());
+    CHECK_EQ(gateway->assignments, 2);
+    CHECK_EQ(gateway->bootstraps, 1);
+    CHECK_EQ(through.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  }
 
   // A refusal after the move is an answer: it is returned, with the client where it moved.
   auto refusedThere = std::make_shared<AssignmentHttp>();

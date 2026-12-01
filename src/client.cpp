@@ -164,7 +164,8 @@ class ClientSessionProvider final : public replication::ISessionProvider {
     if (answered) return assigned;
 
     // No answer at all (the name does not resolve, nothing accepts, the request
-    // timed out) often means the instance the client is pinned to has gone
+    // timed out, a gateway in front of the API answered 502, 503 or 504 with no
+    // GraphQL errors) often means the instance the client is pinned to has gone
     // away. Retrying the same endpoint could never recover from that, which is
     // exactly the shape of the bug re-discovery exists to fix.
     //
@@ -227,13 +228,13 @@ class ClientSessionProvider final : public replication::ISessionProvider {
   /// One serverWithLeastClients call. A failure is Errc::Rejected, as it always was, and
   /// `why` keeps what the Application API said: its refusal code, its `retryAfterMs` and its
   /// message (or the transport's, when there was no answer). `answered` is false only when
-  /// the request did not reach the API or was not answered in time (GraphQLErrorKind::Network
-  /// or Timeout): anything else is the API's own word, whatever it said.
+  /// the Application API gave no answer (graphql::gotNoAnswer: a network failure, a timeout,
+  /// a body that is not GraphQL, or a gateway's 502, 503 or 504 with no GraphQL errors):
+  /// anything else is the API's own word, whatever it said and whatever status it came with.
   Result<replication::Assignment> assignOnce(replication::AssignmentFailure& why, bool& answered) {
     domains::ServerAssignment a;
     const graphql::GraphQLOutcome out = serverStatus_.serverWithLeastClientsOutcome(a);
-    answered = out.kind != graphql::GraphQLErrorKind::Network &&
-               out.kind != graphql::GraphQLErrorKind::Timeout;
+    answered = !graphql::gotNoAnswer(out);
     if (!out.ok()) {
       // apiFailureOf bounds what the API sent (crowdy::bounded): the code and the message are
       // a server's text, at most 64 and 500 characters and one line, so the log line is too.

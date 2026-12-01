@@ -799,6 +799,131 @@ API v2.90.0, realtime servers v0.51.0 and ck-exec 0.26.1 on every tier that day)
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.95`),
   a CODEOWNERS path, as every minor bump does.
 
+## The request path finds another address, and connections are kept (0.96.0)
+
+The incident: on 2026-12-01 the platform removed an API instance while live app tokens named
+it. Under direct connect `applicationApiUrl` names one instance, its name stopped resolving,
+and a game server's per-player clients (requests only: no subscription socket, no realtime
+connection) failed every request, token refreshes included, until their players were signed in
+again. Three asks came from that server's team (cks-minecraft-mod MC-31, MC-42, MC-44).
+`MIGRATION.md` has what a caller sees; this is what a change here must keep.
+
+**An answered refusal is never asked again by the SDK (MC-31).**
+`ClientSessionProvider::assignServerOrSayWhy` re-discovers and retries once only when
+`serverWithLeastClients` got no answer (`GraphQLErrorKind::Network` or `Timeout`). Anything
+the API answered goes back as it is, so the caller waits `retryAfterMs` (`connectRetryWaitMs`).
+Do not add a retry, a re-discovery or any other request on an answered refusal, here or in a
+new call that can be refused `PLATFORM_BUSY`: the measured cost was a second assignment 174
+to 199 ms after a busy answer that named 1300 ms. `WRONG_DATACENTER` is the one answer that
+is followed, inside `GraphQLClient`, once.
+
+**The request path's count (MC-42)** is `GraphQLClient::noteReach`, under `endpointMutex_`
+with the endpoint it is about:
+
+- Unreachable is `GraphQLErrorKind::Network` or `Timeout` (for `getOutcome` / `getAsync`, a
+  transport failure other than `Cancelled` or `ResponseTooLarge`). Every answer resets the
+  count, whatever its status. `Cancelled` neither counts nor resets. An outcome for an
+  endpoint the client has left is ignored, and `setEndpoint()` resets. A new failure kind
+  must be placed in `reachOf` on purpose.
+- The handler runs outside the lock, once, on the thread that delivered the outcome, before
+  the caller's callback. `unreachableHandlerRunning_` keeps failures that arrive meanwhile
+  from counting, which is what makes "sixteen threads fail together" one re-discovery. The
+  async path notes the outcome inside the wrapper that runs under the `AsyncScope`, never
+  where the transport completes: there the client may be gone.
+- The failed request is not sent again. A timed-out mutation may have been applied.
+- `setUnreachableHandler` keeps the count: `installSelfHandlers()` sets the handler again
+  after a move of the client.
+- The probe (`bootstrapRediscover`) is a separate `GraphQLClient` with no handler, so its
+  failures neither count nor recurse. It waits `kRediscoverProbeTimeoutMs` (10 s) at most,
+  because it runs on the thread of a request that already waited its own timeout.
+
+**The app of a request-only client** is `ClientConfig::appId`. Nothing else in the client
+knows it: `PortalAPI` and `AuthState` hold the token alone, and `activeAppId()` read only the
+live connection. `gameClientConfig()` sets it from the token. `bootstrapRediscover` logs once
+(`warnedNoAppId_`) when it has no app to ask about.
+
+**No answer is followed onto an address that failed** (`CrowdyClient::rediscoverFrom`).
+`graphql::UnreachableAddresses` holds at most 8 addresses for 5 minutes each, keyed by
+`addressKey` (host, and the port when it is not the scheme's own), so an instance's `https`
+and `wss` URLs are one address. The request path's handler reports the endpoint it could not
+reach. An answer that names a remembered address, or the address in use when the caller says
+it does not answer (the two-argument `rediscoverEndpoint`), moves the client to
+`config_.discoveryUrl` through `moveToDatacenter`, so the same-estate rule holds. The default
+probe's answer forgets the shared origin's own entry, because it has just answered; a
+caller's `rediscover` callback proves nothing about it. `bool rediscoverEndpoint(appId)`
+keeps "an answer naming the address in use is no move" for its callers (the subscription
+socket's count, `SERVER_DRAINING`, a failed assignment) and shares the memory. There is no
+way back from the shared origin except the next move, and the client cannot control the
+clock the memory uses: `rediscover_test` tests the five minutes on the class.
+
+**Callbacks that outlive a move of the client go through `self_`,** never `this`.
+`installSelfHandlers()` rebinds what lives in `gql_`, `rediscover_` and `subscriptions_`.
+The session provider lives in the replication client and its connections, which a caller can
+hold past a move, so its re-discovery callback reads the `self_` slot (until 0.96.0 it
+captured `this` and a reassignment after a move called into the moved-from client).
+`moveToDatacenter()` takes `moveMutex_`: a failing request's thread can now move the client,
+as the subscription timer and the replication thread could. `config()` is still read without
+it.
+
+**Not changed: a `refreshAppToken` answer's `applicationApiUrl` is not adopted.**
+`PortalAPI::refresh` installs the token and nothing else; `ClientSessionProvider::refreshToken`
+reads `authorizedServer` and the token; `installGameplayRefresh` installs the token. Neither a
+request-only client nor one with a realtime connection moves on it. If the platform starts
+answering a draining instance's refresh with another instance's address and counts on the SDK
+to follow, that is a change to make here (and in CrowdyJS and CrowdyPy, which do not adopt
+it either).
+
+**Left as it was, and seen while testing:** a move asks the active connection for a
+reassignment (`requestReassignment`), and that includes the move made by a failed
+assignment's own re-discovery, so the connection asks for a server once more at its next
+housekeeping pass after the retry that already succeeded. `game_session_test` reads the
+assignment's own requests with `connectTimeoutMs = 0` for that reason.
+
+**The curl transport's pool (MC-44)** is in `src/graphql/http_curl.cpp`:
+
+- A handle is in the pool or in one call's hands. `returnHandle` resets it
+  (`curl_easy_reset` keeps live connections, the DNS cache, TLS sessions and the share
+  attachment), so an idle handle holds no pointer into the call it served. The header list
+  is freed after the handle is put away.
+- At most `kMaxIdleHandles` (8) idle handles; calls in flight are not bounded.
+- **Do not put the connection cache in the share object** (`CURL_LOCK_DATA_CONNECT`):
+  libcurl's documentation says sharing connections between concurrent threads is not
+  supported. The share carries cookies only.
+- `didNotReach` (could not resolve, could not connect, TLS connect failure, or a timeout
+  with `CURLINFO_PRETRANSFER_TIME` 0) frees the failing handle and every idle one. A failure
+  after the connection was made does not.
+- libcurl sends a request once more on a new connection when the server closed a kept one
+  before any byte of an answer. `http_curl_reuse_test` pins that: a server that dies between
+  applying a mutation and answering can receive it twice. Say so wherever kept connections
+  are described.
+- The file includes `curl/curl.h`, which includes `windows.h` on MSVC: no `std::min` or
+  `std::max` in it.
+- `http_curl_reuse_test` (POSIX) proves reuse by the server's own count of accepted
+  connections, and brings calls together with `holdUntilTogether` instead of sleeping. A
+  new case counts connections; it never times a call.
+
+**Parity.** CrowdyJS 18.41.0 has the request-path gap (its `GraphQLClient` throws and asks
+nobody; `SubscriptionManager` alone re-discovers) and no SDK path of its own that asks for a
+realtime server. CrowdyPy has both gaps (`domains/udp.py` re-discovers and asks again on
+any `CrowdyError`; nothing but that path calls `rediscover_endpoint`). The matrix reads from
+CrowdyJS toward this SDK, so the new surface is the `request-path-rediscovery` entry of
+`NATIVE_FIRST_SURFACES`: it goes stale when CrowdyJS's `src/client.ts` names re-discovery or
+an unreachable endpoint, and is then replaced by `CROSS_CUTTING_BEHAVIORS` entries for what
+CrowdyJS does. The pin did not move.
+
+**What the 0.96.0 pass did, and what is left** (2026-12-01):
+
+- Run the parity tools against a CrowdyJS checkout that is at the pin. A sibling checkout
+  on a feature branch is refused ("parity target mismatch"): clone it elsewhere, check out
+  the pinned commit, `npm ci && npm run build`, and set `CROWDYJS_PATH`.
+- This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.96`),
+  a CODEOWNERS path, as every minor bump does.
+- Left: cks-docs has nothing on `ClientConfig::appId`, the request path's re-discovery, the
+  fall back to the shared origin or the kept connections; CrowdyJS and CrowdyPy carry
+  neither change; whether a refresh answer's `applicationApiUrl` should be adopted is not
+  decided; nobody has run this against a tier with an instance removed (the proof is the
+  fake transports and the loopback server, and one timing run against dev's shared origin).
+
 ## libcurl WebSockets on Windows (0.95.1)
 
 `src/graphql/websocket_curl.cpp` includes `curl/curl.h`, which includes `windows.h`

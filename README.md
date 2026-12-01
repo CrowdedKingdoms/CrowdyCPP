@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
+
 **v0.95.1: the libcurl WebSocket transport builds on Windows.** MSVC compiles it, and CMake keeps it when the configure-time `ws`/`wss` probe cannot start (vcpkg's debug `libcurl-d.dll` is not on `PATH`). Your code needs no change. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`. See [MIGRATION.md](MIGRATION.md).
 
 **v0.95.0: a player's connection checks what it receives, and Application API v2.90.0.** A player's `Connection` delivers only what the realtime server signed for its app, reassigns on `TOKEN_EXPIRED` only when it is verified, reports a refused keepalive once (`Handlers::notPresent`, for realtime servers v0.51.0), and returns from `disconnect()` whatever is arriving. Every app-token answer carries `userId`, so the token calls need Application API v2.90.0. `admin().managedPlayers().removeMany` deletes up to 100 players in one call, a fleet refresh names its server by an `ip4` or an `ip6`, and `exec().orgComputeCeiling` reads an organization's compute ceiling. The SDK waits 30 seconds at most on a server's `retryAfterMs`. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
@@ -1576,6 +1578,17 @@ platform's
    `discoveryUrl` set so it can recover if that instance stops answering.
    `crowdy::startGameSession(token)` builds that client and its replication
    connection from any app token.
+4. A game client recovers by itself when its instance goes away (0.96.0).
+   After `ClientConfig::rediscoverAfterFailures` requests in a row with no
+   answer (3 by default), it asks `discoveryUrl` where its app is served and
+   moves there. A client with a realtime connection reads its app from the
+   connection. A client that only makes requests, such as a game server's
+   client for one player, needs `ClientConfig::appId`:
+   `crowdy::gameClientConfig(token, base)` sets `httpUrl`, `wsUrl`,
+   `discoveryUrl`, and `appId` from the app token. When the shared origin
+   names an address the client just failed to reach, the client uses the
+   shared origin itself. `rediscoverEndpoint(appId, unreachable)` does the
+   same on your word and returns a `RediscoverResult`.
 
 Persisting them keeps the same split. `FileTokenStore::sessionPath(dir, origin)`
 names the session file, `FileTokenStore::appPath(dir, appId)` the gameplay one:

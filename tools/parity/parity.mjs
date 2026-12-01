@@ -1853,11 +1853,50 @@ const STRICT_NATIVE_SURFACE_GAPS = [];
 // yet: once CrowdyJS carries the surface the entry is stale, the gate says so, and the
 // entry is deleted so the class scan and CROSS_CUTTING_BEHAVIORS take over.
 const NATIVE_FIRST_SURFACES = {
-  // Empty since the pin moved to CrowdyJS 18.40.0 (CrowdyCPP 0.94.0): `fleet-session` and
-  // `exec-server-connection` were here while this SDK carried fleet sessions first. CrowdyJS
+  // `fleet-session` and `exec-server-connection` were here while this SDK carried fleet
+  // sessions first, until the pin moved to CrowdyJS 18.40.0 (CrowdyCPP 0.94.0). CrowdyJS
   // carries them now, so the class scan lists FleetSessionsAPI, ExecAPI and ExecConnection,
   // CROSS_CUTTING_EXPORT_MODULES maps src/fleet-wire.ts and src/fleet/, and
   // CROSS_CUTTING_BEHAVIORS holds the rest.
+  //
+  // 0.96.0: the request path re-discovers (the incident of 2026-12-01). CrowdyJS 18.41.0's
+  // GraphQLClient (src/client.ts) throws CrowdyNetworkError or CrowdyTimeoutError and asks
+  // nobody: only SubscriptionManager's connect failures start a re-discovery there, and a
+  // client with no subscription holds no app id to ask about. When src/client.ts names
+  // re-discovery or an unreachable endpoint this goes stale: delete it and pin what CrowdyJS
+  // does in CROSS_CUTTING_BEHAVIORS.
+  'request-path-rediscovery': {
+    native: [
+      {
+        path: 'include/crowdy/graphql/graphql_client.hpp',
+        markers: [
+          'struct UnreachableEndpoint',
+          'void setUnreachableHandler(int afterFailures, UnreachableHandler handler)',
+        ],
+      },
+      {
+        path: 'include/crowdy/client.hpp',
+        markers: [
+          'std::string appId;',
+          'struct RediscoverResult',
+          'RediscoverResult rediscoverEndpoint(const std::string& appId,',
+        ],
+      },
+      {
+        path: 'include/crowdy/graphql/rediscover.hpp',
+        markers: [
+          'class UnreachableAddresses',
+          'inline std::string addressKey(std::string_view url)',
+        ],
+      },
+    ],
+    crowdyjs: {
+      path: 'src/client.ts',
+      absent: ['rediscover', 'Rediscover', 'unreachable', 'Unreachable'],
+    },
+    note:
+      'a client whose requests get no answer re-discovers without a subscription or a realtime connection (0.96.0): GraphQLClient::setUnreachableHandler counts requests in a row that did not reach the endpoint (ClientConfig::rediscoverAfterFailures, 3), ClientConfig::appId names the app for a client with no connection, and CrowdyClient::rediscoverEndpoint(appId, unreachable) returns a RediscoverResult and falls back to the shared origin (discoveryUrl) when the answer names an address the client could not reach (graphql::UnreachableAddresses: 8 addresses, 5 minutes each). CrowdyJS re-discovers from its subscription socket alone (failed connects, a draining event, an unavailable relay) and CrowdyPy from a failed realtime assignment alone',
+  },
 };
 
 if (!existsSync(join(crowdyjsPath, 'schema.gql'))) {

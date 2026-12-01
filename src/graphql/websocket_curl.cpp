@@ -309,6 +309,10 @@ class CurlWebSocketConnection final
                      std::max<long>(0, request_.connectTimeoutMs));
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "ws,wss");
+    // libcurl's defaults, said all the same, as the HTTP transport says them: what a
+    // socket that carries the bearer trusts does not rest on a default.
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer.data());
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCallback);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, this);

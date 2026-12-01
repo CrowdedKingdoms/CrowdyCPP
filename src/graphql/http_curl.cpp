@@ -58,6 +58,17 @@ void limitProtocols(CURL* curl, const std::string& url) {
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 }
 
+/// The server's certificate is verified, and that it is for the host asked for.
+///
+/// These are libcurl's defaults, and they are said on every request all the same: a kept
+/// handle is put back to its defaults by curl_easy_reset() between calls, so without these
+/// lines what a request trusts would rest on a default staying what it is, in every libcurl
+/// this is built against. A request carries the player's bearer token.
+void verifyTls(CURL* curl) {
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+}
+
 /// libcurl calls this about once a second even while the transfer is idle, so a
 /// cancelled request ends within a second, waiting on the server or not.
 int cancelCallback(void* userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
@@ -235,6 +246,7 @@ class CurlTransport final : public IHttpTransport {
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(sink.max));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, request.timeoutMs);
     limitProtocols(curl, request.url);
+    verifyTls(curl);
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");  // enable the cookie engine
     curl_easy_setopt(curl, CURLOPT_SHARE, share_);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");

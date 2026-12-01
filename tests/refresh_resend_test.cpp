@@ -412,6 +412,76 @@ void testWithoutADispatcherTheAsyncFormDoesNotWait() {
   CHECK_EQ(http->refreshes().size(), std::size_t{3});
 }
 
+void testAnAsyncRefreshTellsItsCallerWhileThereIsOne() {
+  // The security review of 0.96.0: an async refresh that could not go on ended with no
+  // callback. While the PortalAPI is alive the caller is told, once.
+  //
+  // The Dispatcher is taken off the client while the refresh waits to be sent again:
+  // there is nowhere left to wait, and the caller gets the failure that began the wait.
+  auto http = std::make_shared<RefreshScript>();
+  http->script = {Reply::Lost, Reply::Ok};
+  auto auth = std::make_shared<graphql::AuthState>();
+  auth->setToken(kOldToken);
+  auto gql = std::make_shared<graphql::GraphQLClient>(
+      graphql::GraphQLClientConfig{kOne + "/graphql", 1000}, http, auth);
+  auto dispatcher = std::make_shared<graphql::Dispatcher>();
+  gql->setDispatcher(dispatcher);
+  {
+    domains::PortalAPI portal(gql, auth, core::unavailableCrypto());
+    int calls = 0;
+    bool failed = false;
+    portal.refreshAsync([&](graphql::GraphQLOutcome out, domains::AppTokenResponse answer) {
+      ++calls;
+      failed = !out.ok() && out.kind == graphql::GraphQLErrorKind::Network && answer.token.empty();
+    });
+    dispatcher->drain();  // the lost send is delivered, and the wait begins
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(http->refreshes().size(), std::size_t{1});
+    gql->setDispatcher(nullptr);
+    dispatcher->drain();  // the wait finds no Dispatcher on the client
+    CHECK_EQ(calls, 1);
+    CHECK(failed);
+    dispatcher->drain();
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(http->refreshes().size(), std::size_t{1});
+    CHECK_EQ(auth->token(), kOldToken);
+    gql->setDispatcher(dispatcher);
+  }
+
+  // Once the PortalAPI is gone the callback does not run, on purpose: what it captured is
+  // the caller's, and most often went with the client. Nothing is sent again either.
+  http->script = {Reply::Lost, Reply::Lost, Reply::Ok};
+  const std::size_t before = http->refreshes().size();
+  int late = 0;
+  {
+    auto portal = std::make_unique<domains::PortalAPI>(gql, auth, core::unavailableCrypto());
+    portal->refreshAsync([&](graphql::GraphQLOutcome, domains::AppTokenResponse) { ++late; });
+    dispatcher->drain();
+    CHECK_EQ(late, 0);
+    portal.reset();
+  }
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
+  while (std::chrono::steady_clock::now() < until) {
+    dispatcher->drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK_EQ(late, 0);
+  CHECK_EQ(http->refreshes().size(), before + 1);
+
+  // The same with a whole client destroyed while its refresh waits: no callback, no send,
+  // and nothing of the SDK's is touched afterwards (the sanitizer builds run this).
+  Fixture gone({Reply::Lost, Reply::Ok});
+  auto transport = gone.http;
+  int told = 0;
+  gone.client->portal().refreshAsync([&](graphql::GraphQLOutcome, domains::AppTokenResponse) { ++told; });
+  gone.client->poll();
+  CHECK_EQ(told, 0);
+  gone.client.reset();
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  CHECK_EQ(told, 0);
+  CHECK_EQ(transport->refreshes().size(), std::size_t{1});
+}
+
 }  // namespace
 
 int main() {
@@ -423,6 +493,7 @@ int main() {
   testTheLifecycleRefreshIsSentAgainToo();
   testTheAsyncRefreshWaitsOnTheDispatcher();
   testWithoutADispatcherTheAsyncFormDoesNotWait();
+  testAnAsyncRefreshTellsItsCallerWhileThereIsOne();
   std::puts("refresh_resend_test OK");
   return 0;
 }

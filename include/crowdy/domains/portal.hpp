@@ -734,6 +734,25 @@ class PortalAPI : public DomainBase {
   /// not in the PortalAPI, which may be gone by then (its AsyncScope then stops the rest).
   /// The GraphQL client is held weakly: a transport keeps the completion of a request that
   /// is in flight, the completion keeps this, and the client keeps the transport.
+  ///
+  /// WHEN THE CALLER IS TOLD, AND WHEN IT IS NOT (0.96.0, the security review's finding).
+  ///
+  /// While the PortalAPI is alive, and the Dispatcher the refresh waits on is drained, the
+  /// caller's callback runs exactly once, whatever goes away under the refresh: a wait
+  /// that finds no Dispatcher on the client any more (it was taken off), or no client,
+  /// delivers the failure that began the wait (abandonRefresh). Until the security review
+  /// of 0.96.0 those two ended with no callback.
+  ///
+  /// Once the PortalAPI is gone (its CrowdyClient was destroyed) the callback does NOT
+  /// run, and that is on purpose. The callback is the caller's code, and what it captured
+  /// is the caller's: most often the object that owned the client, or locals of the
+  /// function that made it. Running it then, even with a failure, runs it over state the
+  /// caller has freed, which is the one thing this SDK cannot check and must not do.
+  /// AsyncScope is that promise for every async call here (DomainBase closes it in its
+  /// destructor: "callbacks that have not started are suppressed"), and a refresh keeps
+  /// it. Nothing of the SDK's own is touched either way: the attempt holds what it needs
+  /// by shared ownership and the client weakly. A caller that must know frees its client
+  /// after its callbacks have run, or treats the client's destruction as the answer.
   struct RefreshAttempt {
     std::weak_ptr<graphql::GraphQLClient> gql;
     std::shared_ptr<graphql::AuthState> auth;
@@ -767,9 +786,28 @@ class PortalAPI : public DomainBase {
     sendRefresh(std::move(attempt));
   }
 
+  /// Give the caller the failure that began a wait, when the refresh cannot go on: the
+  /// outcome of the send that got no answer, or a closed client's when there was none.
+  /// Called with the PortalAPI alive only: inside its AsyncScope, or from its own call.
+  static void abandonRefresh(RefreshAttempt& attempt) {
+    graphql::GraphQLOutcome out = std::move(attempt.lost);
+    if (out.ok()) {
+      out = graphql::GraphQLOutcome{};
+      out.status = Errc::Closed;
+      out.kind = graphql::GraphQLErrorKind::Network;
+      out.errorMessage = "the client was closed before the token refresh was sent";
+    }
+    finishRefresh(attempt, std::move(out));
+  }
+
   static void sendRefresh(std::shared_ptr<RefreshAttempt> attempt) {
     auto gql = attempt->gql.lock();
-    if (!gql) return;  // the client is gone, and with it anyone to tell
+    if (!gql) {
+      // Not reached while the PortalAPI holds its client; kept so that no path ends
+      // without the callback while there is still a caller to tell.
+      abandonRefresh(*attempt);
+      return;
+    }
     gql->requestAsync(
         attempt->document, attempt->variables, {}, attempt->options,
         [attempt](graphql::GraphQLOutcome out) mutable {
@@ -795,7 +833,12 @@ class PortalAPI : public DomainBase {
   static void waitThenResend(std::shared_ptr<RefreshAttempt> attempt) {
     const auto client = attempt->gql.lock();
     const auto dispatcher = client ? client->dispatcher() : nullptr;
-    if (!dispatcher) return;
+    if (!dispatcher) {
+      // The Dispatcher was taken off the client during the wait, so there is nowhere left
+      // to wait. The caller is still here (this runs inside the AsyncScope): it is told.
+      abandonRefresh(*attempt);
+      return;
+    }
     dispatcher->post([attempt = std::move(attempt)]() mutable {
       attempt->scope->run([&] {
         if (std::chrono::steady_clock::now() < attempt->due) {

@@ -78,6 +78,14 @@ if(CROWDY_WITH_CURL)
 endif()
 add_test(NAME graphql_client_test COMMAND graphql_client_test)
 
+# The curl transport keeps its connections between calls (0.96.0): a loopback HTTP server
+# counts the connections it accepts. POSIX sockets, so not on Windows.
+if(CROWDY_WITH_CURL AND NOT WIN32)
+  add_executable(http_curl_reuse_test http_curl_reuse_test.cpp)
+  target_link_libraries(http_curl_reuse_test PRIVATE crowdy_graphql crowdy_http_curl Threads::Threads)
+  add_test(NAME http_curl_reuse_test COMMAND http_curl_reuse_test)
+endif()
+
 # The balancer's affinity cookie in libcurl's jar: an expired cks_ga (a draining ck-api)
 # must leave it. Only where the curl transport is built.
 if(CROWDY_WITH_CURL)

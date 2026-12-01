@@ -1,6 +1,8 @@
 #include <curl/curl.h>
 
+#include <cstddef>
 #include <mutex>
+#include <vector>
 
 #include "crowdy/graphql/errors.hpp"
 #include "crowdy/graphql/http.hpp"
@@ -48,8 +50,69 @@ int cancelCallback(void* userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_
   return static_cast<const CancelToken*>(userdata)->cancelled() ? 1 : 0;
 }
 
+/// How many idle handles a transport keeps between calls. Each keeps the connections it
+/// made (to the API instance and to the shared origin, as a rule) and what it resolved, so
+/// this bounds the sockets a transport holds while nothing is in flight. Calls in flight are
+/// not bounded by it: a call that finds no idle handle makes one, as every call did before
+/// 0.96.0, and a handle returned to a full pool is freed.
+constexpr std::size_t kMaxIdleHandles = 8;
+
+/// Whether a failed call did not REACH its address: the name did not resolve, nothing
+/// accepted the connection, the TLS handshake failed, or the time ran out before there was
+/// a connection to send on. What a handle kept is then about an address that is not there.
+/// A failure after that (a reset, an empty reply, a slow answer) is the server's, and
+/// libcurl has already closed the one connection it happened on.
+bool didNotReach(CURL* curl, CURLcode rc) {
+  switch (rc) {
+    case CURLE_COULDNT_RESOLVE_PROXY:
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_SSL_CONNECT_ERROR:
+    case CURLE_PEER_FAILED_VERIFICATION:
+#if LIBCURL_VERSION_NUM < 0x073e00  // before 7.62.0 this was a code of its own
+    case CURLE_SSL_CACERT:
+#endif
+      return true;
+    case CURLE_OPERATION_TIMEDOUT: {
+      // libcurl has one timeout code. The time until the transfer was about to begin is 0
+      // when the connection (and for https its handshake) was never completed.
+      double pretransfer = 0;
+      if (curl_easy_getinfo(curl, CURLINFO_PRETRANSFER_TIME, &pretransfer) != CURLE_OK) return false;
+      return pretransfer <= 0;
+    }
+    default:
+      return false;
+  }
+}
+
 /// libcurl transport with a shared in-memory cookie jar (sticky
 /// load-balancer cookies persist across requests within one transport).
+///
+/// IT KEEPS ITS CONNECTIONS BETWEEN CALLS (0.96.0, cks-minecraft-mod MC-44).
+///
+/// Until 0.96.0 every call made an easy handle and freed it, and a connection lives in the
+/// handle that made it. So every call looked the name up, opened a TCP connection and made
+/// a TLS handshake. Measured: one query to the upstream resolver per HTTP call, and a game
+/// server making 30 calls a minute to two or three addresses paid a handshake each time to
+/// an API instance that had just served it. The API instance terminates its own TLS, so
+/// each handshake was work on the API's event loop.
+///
+/// Now a call takes an idle handle (the one returned last, whose connection is the
+/// warmest), performs, and returns it with its options reset by curl_easy_reset(), which
+/// keeps its live connections, its DNS cache and its TLS session cache. libcurl checks a
+/// kept connection before it sends on it and opens a new one when the server has closed it;
+/// when the server closes it under the request, before a byte of an answer, libcurl sends
+/// the request once more on a new connection.
+///
+/// Connections are NOT shared between handles through the share object
+/// (CURL_LOCK_DATA_CONNECT). libcurl's documentation of that option says sharing
+/// connections between concurrent threads is not supported, and this transport is called
+/// from many. A handle is used by one call at a time, so each handle's own connection and
+/// DNS caches need no lock. The share object carries the cookies only, as before.
+///
+/// A call that did not reach its address (didNotReach) frees its handle and every idle
+/// one: the next call, perhaps to another address after a re-discovery, resolves and
+/// connects from nothing instead of trusting what was kept about an address that has gone.
 class CurlTransport final : public IHttpTransport {
  public:
   CurlTransport() {
@@ -63,6 +126,8 @@ class CurlTransport final : public IHttpTransport {
   }
 
   ~CurlTransport() override {
+    // The handles first: each is attached to the share, which refuses to go while one is.
+    dropIdle();
     if (share_) curl_share_cleanup(share_);
   }
 
@@ -97,7 +162,7 @@ class CurlTransport final : public IHttpTransport {
       outcome.errorMessage = "HTTP request cancelled: " + request.url;
       return outcome;
     }
-    CURL* curl = curl_easy_init();
+    CURL* curl = takeHandle();
     if (!curl) {
       outcome.status = Errc::SocketError;
       outcome.errorMessage = "failed to initialize HTTP handle";
@@ -142,8 +207,14 @@ class CurlTransport final : public IHttpTransport {
     const CURLcode rc = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    if (rc != CURLE_OK && didNotReach(curl, rc)) {
+      curl_easy_cleanup(curl);
+      dropIdle();
+    } else {
+      returnHandle(curl);
+    }
+    // Only now: until the handle was freed or reset it pointed at this list.
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
 
     if (rc == CURLE_OPERATION_TIMEDOUT) {
       outcome.status = Errc::Timeout;
@@ -173,6 +244,48 @@ class CurlTransport final : public IHttpTransport {
     return outcome;
   }
 
+  /// An idle handle, or a new one. Null when libcurl cannot make one.
+  CURL* takeHandle() {
+    {
+      std::lock_guard lock(poolMutex_);
+      if (!idle_.empty()) {
+        CURL* curl = idle_.back();
+        idle_.pop_back();
+        return curl;
+      }
+    }
+    return curl_easy_init();
+  }
+
+  /// Keep a handle for the next call, or free it when the pool is full.
+  void returnHandle(CURL* curl) {
+    // Every option back to its default: the method, the headers, the body, the callbacks
+    // and their pointers into the call that set them, so an idle handle holds nothing of
+    // the call it served and the next call configures it as it would a new one. Its live
+    // connections, its DNS cache, its TLS sessions and its attachment to the cookie share
+    // stay.
+    curl_easy_reset(curl);
+    {
+      std::lock_guard lock(poolMutex_);
+      if (idle_.size() < kMaxIdleHandles) {
+        idle_.push_back(curl);
+        return;
+      }
+    }
+    curl_easy_cleanup(curl);
+  }
+
+  /// Free every idle handle, and with each the connections and the names it kept.
+  void dropIdle() {
+    std::vector<CURL*> dropped;
+    {
+      std::lock_guard lock(poolMutex_);
+      dropped.swap(idle_);
+    }
+    // Outside the lock: freeing a handle closes its sockets.
+    for (CURL* curl : dropped) curl_easy_cleanup(curl);
+  }
+
   static void lockCb(CURL*, curl_lock_data, curl_lock_access, void* userdata) {
     static_cast<CurlTransport*>(userdata)->shareMutex_.lock();
   }
@@ -182,6 +295,9 @@ class CurlTransport final : public IHttpTransport {
 
   CURLSH* share_ = nullptr;
   std::mutex shareMutex_;
+  /// Idle handles, most recently returned last. A handle is in here or in one call's hands.
+  std::mutex poolMutex_;
+  std::vector<CURL*> idle_;
 };
 
 }  // namespace

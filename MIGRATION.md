@@ -1,5 +1,43 @@
 # CrowdyCPP migration notes
 
+## 0.97.1 Every token answer carries the player's pass, and Application API v2.96.0
+
+Pinned to CrowdyJS 18.43.0, which carries the player pass and selects the same fields. **The calls that answer
+an app token need Application API v2.96.0 from this release on.** `portal().mintAppToken`, `exchangeCode`,
+`completeEntry`, `refresh` (and `refreshGameplayToken`, which calls it), `exchangeManagedPlayerAssertion`, and
+`signInWithMinecraft` now select `playerPass`, and an earlier Application API refuses a selection it does not
+know. Through 0.97.0 those calls needed what 0.96.1 needs, Application API v2.90.0. Application API v2.96.0 and
+ck-exec 0.27.0 have been on dev, test, and prod since December 2, 2026. 0.97.0 did not leave dev, so on test and
+prod this is the first release after 0.96.1: read the notes for 0.97.0 below with it.
+
+Your code needs a change in one case:
+
+- It runs against an Application API before v2.96.0, such as a stack of your own. Stay on 0.97.0 there until
+  that Application API is v2.96.0: with 0.97.1 every sign-in and every token refresh is refused.
+
+What changed since 0.97.0, and nothing else did:
+
+- **The token answers carry the pass.** `AppTokenResponse::playerPass` is filled by every call that answers an
+  app token. A game server takes the pass from the answer the player's token came in, at sign-in and at each
+  refresh, and shows it with `ExecConnection::vouch`. It no longer needs a `portal().playerPass()` call after a
+  mint or a refresh. `portal().playerPass()` stays, for a server that was given a player's token without the
+  answer it came in. The field is null where hubs are not set up.
+- **The three documents are generated from `operations/`.** The published schema has carried Application API
+  v2.96.0 since December 2, 2026, so the documents 0.97.0 wrote in its headers moved: `PlayerPass` is in
+  `operations/portal/PlayerPass.graphql`, and `ExecCallAsPolicy` and `SetExecCallAsPolicy` are in
+  `operations/exec/Exec.graphql`. Each generated document is byte for byte the one 0.97.0 sent.
+  `PortalAPI::kPlayerPassDocument`, `ExecAPI::kExecCallAsPolicyDocument`, and
+  `ExecAPI::kSetExecCallAsPolicyDocument` keep their names and values.
+- **`graphql::appTokenRequiredOf(errors)`** reads the refusal `portal().playerPass()` answers when the client's
+  bearer is a session token (`APP_TOKEN_REQUIRED`, `graphql::kAppTokenRequiredCode`). It is new, as CrowdyJS
+  18.43.0 has it.
+- **`schema.gql` is the published schema of December 2, 2026**, with Application API v2.96.0: the root fields
+  `playerPass`, `execCallAsPolicy`, and `setExecCallAsPolicy`, their types, and `AppTokenResponse.playerPass`.
+  It matches the schema of the pinned CrowdyJS, and the parity matrix lists no schema difference.
+
+Everything else is as 0.97.0 has it. `vouch` is still explicit: the SDK never sends it by itself. A sign-out
+still does not end a pass before its expiry, 30 minutes at most.
+
 ## 0.97.0 The player pass: a game server shows that its players are signed in
 
 Pinned to CrowdyJS 18.42.0, which does not carry the player pass yet. Your code needs no change: everything here
@@ -38,7 +76,7 @@ MC-35.
   token the client holds: that token's player and app, expiring when the token does. The client's bearer must
   be the player's app token. A session token is refused `APP_TOKEN_REQUIRED` and an org token
   `ORG_TOKEN_NOT_ALLOWED`. On a game server this is the client it built for the player from the player's token.
-- **The token answers do not carry the pass in this release.** From Application API v2.96.0 every answer that
+- **The token answers do not carry the pass in this release (0.97.1 changed this).** From Application API v2.96.0 every answer that
   carries an app token also carries a pass, and `AppTokenResponse::playerPass` is where it is read. The calls
   of this SDK that answer an app token (`mintAppToken`, `refresh`, `exchangeCode`, and the rest) do not select
   that field yet, so it is null. An Application API before v2.96.0 refuses a selection it does not know, and

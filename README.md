@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.97.1: every token answer carries the player's pass, and the token calls need Application API v2.96.0.** `portal().mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, and `signInWithMinecraft` select `playerPass`, so `AppTokenResponse::playerPass` is filled and a game server vouches with it at sign-in and at each refresh. Those calls need Application API v2.96.0 from this release on (through 0.97.0 they needed v2.90.0); it has been on dev, test, and prod since December 2, 2026. The three documents 0.97.0 wrote in its headers are generated from `operations/`, byte for byte the same, and `graphql::appTokenRequiredOf` is new. Nothing else changed. 0.97.0 did not leave dev, so on test and prod what v0.97.0 lists below arrives with this release. Parity pinned to CrowdyJS 18.43.0. See [MIGRATION.md](MIGRATION.md).
+
 **v0.97.0: the player pass.** An organization's game server can show that a player is signed in before it makes hub calls for that player. `portal().playerPass()` answers a pass for the player's app token (Application API v2.96.0), `ExecConnection::vouch(player, pass, done)` shows it on the server's hub connection (ck-exec 0.27.0), and `ExecReply::passRequired()` and `passInvalid()` read the two refusals. `exec().callAsPolicy` and `setCallAsPolicy` read and choose whether an app requires a pass. The SDK never vouches by itself: a hub server before ck-exec 0.27.0 ends a session that sends the frame. The calls that answer an app token do not select the pass yet, so ask for it after a mint and after each refresh. A sign-out does not end a pass before its expiry, 30 minutes at most. Your code needs no change. Parity pinned to CrowdyJS 18.42.0, which does not carry the pass yet. See [MIGRATION.md](MIGRATION.md).
 
 **v0.96.1: 0.96.0, with its documents generated from the published schema.** Your code needs no change from 0.96.0. The published schema carries what Application API v2.95.0 added, so the four GraphQL documents 0.96.0 wrote in its headers are generated from `operations/`, byte for byte the same. `execGatewayRefusal` refuses a hub gateway whose host has a percent sign or a character outside ASCII, as `graphql::whyNotFollow` does. 0.95.1 and 0.96.0 did not leave dev: on test and prod this is the first release after 0.95.0, and what v0.96.0 and v0.95.1 list below arrives with it. See [MIGRATION.md](MIGRATION.md).
@@ -1366,10 +1368,10 @@ refused unless the server has shown that player's pass on its connection, so hol
 org token is not enough to act in the app's hubs as that player.
 
 ```cpp
-// On the client the server built for this player, whose bearer is the player's app token:
-const crowdy::domains::PlayerPass pass = playerClient.portal().playerPass();
-hub->vouch(playerUserId, pass.pass, [](crowdy::domains::ExecReply reply) {
-  if (reply.passInvalid()) { /* get a new pass and vouch again */ }
+// The answer the player's app token came in carries the pass (0.97.1):
+const crowdy::domains::AppTokenResponse token = playerClient.portal().mintAppToken(appId);
+hub->vouch(playerUserId, token.playerPass.valueOrEmpty(), [](crowdy::domains::ExecReply reply) {
+  if (reply.passInvalid()) { /* vouch again with the pass of the player's next refresh */ }
 });
 hub->callAs(playerUserId, "player", key, "report", args, [](crowdy::domains::ExecReply reply) {
   if (reply.passRequired()) { /* vouch for the player, then call again */ }
@@ -1378,12 +1380,13 @@ hub->callAs(playerUserId, "player", key, "report", args, [](crowdy::domains::Exe
 
 - `vouch` is explicit. The SDK never sends it by itself, because a hub server before
   ck-exec 0.27.0 ends a session that sends the frame.
-- A pass belongs to the connection it was shown on and expires with the app token it was
-  asked with. Vouch again for every player after a reconnect, and after each refresh of
-  a player's token with the new token's pass.
-- The calls that answer an app token do not select the pass in this release
-  (`AppTokenResponse::playerPass` is null), so call `portal().playerPass()` after a mint
-  and after each refresh.
+- A pass belongs to the connection it was shown on and expires with the app token it
+  came with. Vouch again for every player after a reconnect, and after each refresh of a
+  player's token with the pass the refresh answered.
+- Every call that answers an app token answers the pass with it since 0.97.1
+  (`AppTokenResponse::playerPass`, null where hubs are not set up), so those calls need
+  Application API v2.96.0. `portal().playerPass()` answers a pass for a token in hand,
+  called on a client whose bearer is that player's app token.
 - `exec().setCallAsPolicy(appId, true)` turns the requirement on, with a person's session
   that holds `manage_apps`. Turn it on last, after the app's servers vouch.
   `exec().callAsPolicy(appId)` reads it.
@@ -1614,9 +1617,10 @@ platform's
 2. Gameplay requires a short-lived **app-scoped token** per app
    (`portal().mintAppToken(appId)`), which is also the 64-octet HMAC key for
    native UDP. Its answer (`AppTokenResponse`) names the player it signs in
-   as `userId`, as every call that answers an app token does (0.95.0,
-   Application API v2.90.0), so a game server needs no `me` call to learn
-   who a token is for. With an active native connection, rotate it through
+   as `userId`, as every call that answers an app token does (0.95.0), so a
+   game server needs no `me` call to learn who a token is for. Since 0.97.1
+   the answer also carries the player's pass (`playerPass`), so every call
+   that answers an app token needs Application API v2.96.0. With an active native connection, rotate it through
    `refreshGameplayToken()` so the old socket is quiesced before the bearer
    changes and the same handlers reconnect under the fresh token. Use
    `portal().refresh()` directly only when no replication lifecycle needs to

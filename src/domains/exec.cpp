@@ -155,7 +155,7 @@ Result<std::string> encode(const ClientFrame& f) {
     out.push_back(static_cast<char>(0x06));
     putU32(out, f.rid);
     putU64(out, f.player);
-    putStr16(out, f.payload);
+    if (!putStr16(out, f.payload)) return Errc::InvalidArgument;
     return out;
   }
   out.push_back(static_cast<char>(f.kind == K::Call        ? 0x01

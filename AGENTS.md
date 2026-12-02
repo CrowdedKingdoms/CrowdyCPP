@@ -385,8 +385,8 @@ throws and finish `Failed`; `finish()` drops what `onDone` throws.
 `createCrowdyStudioModRunner(appToken)` builds a `GraphQLClient` with its own `AuthState` over
 the client's sync and async transports and dispatcher, at `gql_->endpoint()`; its
 `WRONG_DATACENTER` handler holds the client weakly (never `this`, which a `CrowdyClient` move
-leaves dangling), checks `isSameEstate` and moves only itself. The runner keeps that `AuthState`
-for `setAppToken`.
+leaves dangling), asks `graphql::whyNotMove` about both addresses of the answer (0.96.0) and
+moves only itself. The runner keeps that `AuthState` for `setAppToken`.
 
 ## Fleet sessions (0.94.0)
 
@@ -798,6 +798,507 @@ API v2.90.0, realtime servers v0.51.0 and ck-exec 0.26.1 on every tier that day)
   the destination, as it is.
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.95`),
   a CODEOWNERS path, as every minor bump does.
+
+## The request path finds another address, and connections are kept (0.96.0)
+
+The incident: on 2026-12-01 the platform removed an API instance while live app tokens named
+it. Under direct connect `applicationApiUrl` names one instance, its name stopped resolving,
+and a game server's per-player clients (requests only: no subscription socket, no realtime
+connection) failed every request, token refreshes included, until their players were signed in
+again. Three asks came from that server's team (cks-minecraft-mod MC-31, MC-42, MC-44).
+`MIGRATION.md` has what a caller sees; this is what a change here must keep.
+
+**An answered refusal is never asked again by the SDK (MC-31).**
+`ClientSessionProvider::assignServerOrSayWhy` re-discovers and retries once only when
+`serverWithLeastClients` got no answer (`graphql::gotNoAnswer`, below). Anything
+the API answered goes back as it is, so the caller waits `retryAfterMs` (`connectRetryWaitMs`).
+Do not add a retry, a re-discovery or any other request on an answered refusal, here or in a
+new call that can be refused `PLATFORM_BUSY`: the measured cost was a second assignment 174
+to 199 ms after a busy answer that named 1300 ms. `WRONG_DATACENTER` is the one answer that
+is followed, inside `GraphQLClient`, once.
+
+**The request path's count (MC-42)** is `GraphQLClient::noteReach`, under `endpointMutex_`
+with the endpoint it is about:
+
+- Unreachable is `graphql::gotNoAnswer(outcome)`, one rule with CrowdyJS's `gotNoAnswer` and
+  CrowdyPy's `got_no_answer` (change the three together): `Network`, `Timeout`, `Protocol`
+  other than `ResponseTooLarge` (a body that is not GraphQL), and `Http` 502, 503 or 504,
+  which is a gateway's answer when the API behind it is not there (`Http` means the body
+  carried no GraphQL errors). A refusal is an answer whatever status it came with: the API's
+  busy answer is a 503 with `PLATFORM_BUSY`, kind `GraphQL`, and it resets the count. The
+  same rule decides an assignment's one re-discovery and a refresh's resend. For
+  `getOutcome` / `getAsync` it is still a transport failure other than `Cancelled` or
+  `ResponseTooLarge`: a REST route's own 502 can be the API's answer. `Cancelled` neither
+  counts nor resets. An outcome for an endpoint the client has left is ignored (a request
+  that named its own, `RequestOptions::endpoint`, included), and `setEndpoint()` resets. A
+  new failure kind must be placed in `gotNoAnswer` on purpose.
+- The handler runs outside the lock, once, on the thread that delivered the outcome, before
+  the caller's callback. `unreachableHandlerRunning_` keeps failures that arrive meanwhile
+  from counting, which is what makes "sixteen threads fail together" one re-discovery. The
+  async path notes the outcome inside the wrapper that runs under the `AsyncScope`, never
+  where the transport completes: there the client may be gone.
+- The failed request is not sent again. A timed-out mutation may have been applied.
+- `setUnreachableHandler` keeps the count: `installSelfHandlers()` sets the handler again
+  after a move of the client.
+- The probe (`bootstrapRediscover`) is a separate `GraphQLClient` with no handler, so its
+  failures neither count nor recurse. It waits `kRediscoverProbeTimeoutMs` (10 s) at most,
+  because it runs on the thread of a request that already waited its own timeout.
+
+**The app of a request-only client** is `ClientConfig::appId`. Nothing else in the client
+knows it: `PortalAPI` and `AuthState` hold the token alone, and `activeAppId()` read only the
+live connection. `gameClientConfig()` sets it from the token. `bootstrapRediscover` logs once
+(`warnedNoAppId_`) when it has no app to ask about.
+
+**No answer is followed onto an address that failed** (`CrowdyClient::rediscoverFrom`).
+`graphql::UnreachableAddresses` holds at most 8 addresses for 5 minutes each, keyed by
+`addressKey` (host, and the port when it is not the scheme's own), so an instance's `https`
+and `wss` URLs are one address. The request path's handler reports the endpoint it could not
+reach. An answer that names a remembered address, or the address in use when the caller says
+it does not answer (the two-argument `rediscoverEndpoint`), moves the client to
+`config_.discoveryUrl` through `moveToDatacenter`, so the rule for a server-named address
+holds. The default
+probe's answer forgets the shared origin's own entry, because it has just answered; a
+caller's `rediscover` callback proves nothing about it. `bool rediscoverEndpoint(appId)`
+keeps "an answer naming the address in use is no move" for its callers (the subscription
+socket's count, `SERVER_DRAINING`, a failed assignment) and shares the memory. There is no
+way back from the shared origin except the next move, and the client cannot control the
+clock the memory uses: `rediscover_test` tests the five minutes on the class.
+
+**One rule for an address a server names: `graphql::whyNotFollow(current, candidate)`**
+(`crowdy/graphql/estate.hpp`; `mayFollow` is its yes or no; CrowdyJS's `whyNotFollow` in
+`src/estate.ts`, phrase for phrase). The security reviews of CrowdyJS and CrowdyPy, made
+when their clients began to send a player's bearer to an address a server answer names,
+found two gaps in the same-estate rule and one path with no check. This SDK was checked
+against the same list on 2026-12-01:
+
+- What the rule refuses: an address that is not an absolute `http`, `https`, `ws` or `wss`
+  URL; one outside the estate (`isSameEstate`, the last two labels); any other host when
+  either host is an IP literal (`detail::isIpLiteral`: bracketed, or a numeric last label,
+  so `127.1`, `2130706433` and `0x7f.0.0.1` count); a host with an empty label (a trailing
+  dot: two such names would both reduce to `com.`); `http` or `ws` when the endpoint in
+  use is `https` or `wss`; and userinfo, a backslash, a space or a control character, which
+  CrowdyJS leaves to `new URL()` and this SDK refuses outright, because the HTTP stack is
+  whatever an engine injects and stacks disagree about which host such a URL means.
+  `http` to `http` stays allowed: local development.
+- **Every path asks it in one place, `CrowdyClient::moveEndpoints`,** for the API address
+  and for the WebSocket address when the answer names one, and refuses the whole move when
+  either fails: a `WRONG_DATACENTER` answer (the handler calls `moveToDatacenter`), a
+  re-discovery's answer (the default probe's and a caller's callback's), the fall back to
+  the shared origin, a draining event (which re-discovers), and a refresh's address
+  (`followRefreshAddress`). `moveEndpoints` has no switch to skip the rule, on purpose.
+- **A move is asked about with `graphql::whyNotMove(current, httpUrl, wsUrl)`**, which asks
+  `whyNotFollow` about both addresses and says which was refused. `moveEndpoints` calls it,
+  and so does `createCrowdyStudioModRunner(appToken)`'s own `WRONG_DATACENTER` handler,
+  which moves a GraphQL client of its own and so cannot go through `moveEndpoints`. Until
+  the security review of 2026-12-01 that handler asked `mayFollow` about the API address
+  only and never looked at the WebSocket address the answer named. **A new path that moves
+  a client on a server's word goes through `moveEndpoints` or calls `whyNotMove`; it never
+  writes the two questions out again.** `studio_dock_test` holds the runner's cases.
+- **A host is never decoded: one with a percent sign or a byte outside ASCII is refused**
+  (the security review's medium finding). `estate.hpp` compares host strings, and libcurl
+  decodes a percent-encoded host and converts a name outside ASCII before it connects, so
+  the rule could say yes to a string that is dialed as another peer. Before the fix
+  `https://ck-va-2%2eprod.crowdedkingdoms.com` was followed from the estate
+  (`server_named_address_test` shows it when the check is taken out). The check is on the
+  candidate's whole authority (host and port), it refuses a host to itself as well, and an
+  IPv6 zone id (`%25eth0`) falls under it. Since 0.96.1 the check is a function of its own,
+  `graphql::whyHostNotPlain(url)`, which `execGatewayRefusal` asks as well. CrowdyJS needs
+  none of this: `new URL()`
+  normalizes the host it compares, and `fetch` dials the same parse. Do not add decoding
+  here to "support" such hosts: no address the platform names has one.
+- **What was there before:** `moveToDatacenter()` checked the API address with
+  `isSameEstate`, so `WRONG_DATACENTER` and re-discovery were bounded to the estate. It had
+  the IP-literal gap and no scheme rule, and it never looked at the WebSocket address: a
+  server answer could name an API address on the estate and a socket address anywhere.
+- **The caller's own re-discovery callback is bounded too** (`ClientConfig::rediscover`):
+  its answer goes through `moveEndpoints` like the shared origin's. It was held to the
+  estate before 0.96.0 and stays held, now by the whole rule. CrowdyPy bounds it as well;
+  CrowdyJS does not yet, which is a follow-up for CrowdyJS. **A security bound is not
+  loosened to match a sibling** (Michael, 2026-12-01: one commit of this branch did, on a
+  reading of "the caller's word", and the next pass put it back). What IS the caller's
+  word and is not asked about: the URLs in `ClientConfig`, `GraphQLClient::setEndpoint`,
+  and a bare client's own handlers. Not covered, and worth knowing: the addresses a
+  sign-in answer names are used as given to build a client (`gameClientConfig`), and the
+  re-discovery probe goes to `discoveryUrl` as configured.
+- A refusal is logged once for each address (`refusedAddress_`), and every log line this
+  pass added names an address by host and port (`named()`), never the URL: a server-named
+  URL can carry userinfo or a query.
+- `estate_test` holds the rule case by case (the look-alikes `evil-crowdedkingdoms.com`,
+  `crowdedkingdoms.com.evil.tld`, userinfo, a trailing dot, upper case).
+  `server_named_address_test` holds each path, and its proof of a refusal is that the
+  transport was sent nothing for the address.
+
+**No HTTP redirect is followed.** The curl transport followed up to five, to any `http` or
+`https` host (from `https`, to `https`), for every request. Each carries the bearer and,
+for a sign-in, a password in the body: a 307 or 308 re-sends the body on every libcurl, and
+the `Authorization` header went to another host before 7.58.0 (CVE-2018-1000007) and to
+another port or scheme of the same host before 7.83.0 (CVE-2022-27776). The re-discovery
+probe carries the bearer to the shared origin through this transport. `CURLOPT_FOLLOWLOCATION`
+is 0 now and a 3xx is the response (`http_curl_reuse_test`: the second server is sent
+nothing). The WebSocket transport never set it. `IHttpTransport`'s contract says an
+injected transport must not follow redirects; nothing can check that.
+
+**The transports say what they trust.** `CURLOPT_SSL_VERIFYPEER` 1 and
+`CURLOPT_SSL_VERIFYHOST` 2 are set on every HTTP request (`verifyTls`, beside
+`limitProtocols`) and on every WebSocket dial. They are libcurl's defaults; a kept handle is
+put back to defaults by `curl_easy_reset` between calls, and what a request that carries the
+bearer trusts should not rest on a default (the security review's low finding). No test
+covers it: it would take a TLS server with a certificate the machine does not trust.
+
+**A refresh that got no answer is sent again** (cks-minecraft-mod MC-38's SDK half; it did
+not exist here before this pass). `PortalAPI::refreshBlocking` and `refreshAsyncFrom`:
+`gotNoAnswer`, the token still held (`auth_->token() == held`), the endpoint of the first
+send (`RequestOptions::endpoint`, read once), `kAppTokenRefreshResendWaitsMs` (500 and
+2,000, CrowdyJS's values), and the last failure reported as `request()` would
+(`graphql::throwOutcome`). It rests on Application API v2.95.0 answering the same new token
+to a refresh sent again with the old one within a minute; every other mutation is still
+sent once, and a new resend needs the server to make it safe first. The blocking form waits
+on the calling thread (`setResendWait` for a caller's scheduler and for tests, as
+`GameSessionOptions::sleep`), which on the realtime connection's refresh is its network
+thread, for 2.5 seconds at most. The async form waits on the Dispatcher with a task that
+posts itself again until the time has come (one look per `drain()`, no thread; `drain()`
+defers what is posted during it), and without a Dispatcher it does not wait at all. Three
+lost sends are three unanswered requests, so the request path re-discovers after the third
+while the refresh still reports its failure. `refresh_resend_test` takes about four seconds
+because its async cases wait in real time. `RefreshAttempt` holds the GraphQL client weakly:
+a transport keeps the completion of a request in flight, the completion keeps the attempt,
+and the client keeps the transport, so a strong pointer was a cycle that LeakSanitizer
+found in `async_lifetime_test`. State that an async completion keeps must not own the client.
+
+**When an async refresh's caller is told, and when it is not** (the security review's low
+finding: "an async refresh whose client or scope is gone mid-flight drops its completion").
+Two different things were behind it:
+
+- **The PortalAPI is alive and the refresh cannot go on:** its wait finds no Dispatcher on
+  the client (it was taken off), or no client. These ended with no callback. They now
+  deliver the failure that began the wait (`abandonRefresh`), once. It is safe because
+  both run inside the PortalAPI's `AsyncScope`, so the caller is still there.
+- **The PortalAPI is gone** (its `CrowdyClient` was destroyed while the refresh was in
+  flight or waiting): the callback still does not run, and **this was left on purpose**.
+  The callback is the caller's code and what it captured is the caller's, most often the
+  object that owned the client. Running it after that, even to report a failure, runs it
+  over freed state that the SDK cannot see. `AsyncScope` is that promise for every async
+  call in the SDK (`DomainBase` closes it in its destructor), and a refresh that broke it
+  would be the only call that did. Nothing of the SDK's own is touched either way.
+- Not covered: a Dispatcher that is destroyed, or never drained, with the wait's task in
+  it. A `CrowdyClient` owns its Dispatcher for its life, so this is a bare `GraphQLClient`
+  whose owner swapped Dispatchers and dropped the old one.
+- `refresh_resend_test` holds all three: told once when the Dispatcher is taken off, not
+  told after the PortalAPI is gone, and not told after the whole client is gone.
+
+**Callbacks that outlive a move of the client go through `self_`,** never `this`.
+`installSelfHandlers()` rebinds what lives in `gql_`, `rediscover_` and `subscriptions_`.
+The session provider lives in the replication client and its connections, which a caller can
+hold past a move, so its re-discovery callback reads the `self_` slot (until 0.96.0 it
+captured `this` and a reassignment after a move called into the moved-from client).
+`moveToDatacenter()` takes `moveMutex_`: a failing request's thread can now move the client,
+as the subscription timer and the replication thread could. `config()` is still read without
+it.
+
+**A client uses the address its token refresh answers** (`CrowdyClient::followRefreshAddress`).
+What a client can see, which is all this repo says of it: from Application API v2.95.1 a
+refresh is answered with the address of the instance that answered it while that instance
+stays in service, and with another instance's when it is about to be removed. So a refresh answer differs from the address in use in two cases:
+the instance is leaving, or the client called through the shared origin. Before v2.95.1 a
+refresh answer named an instance chosen anew, another one most of the time, so against an
+older API the client moves to another in-service instance at each refresh. That is correct
+(each address serves the app) and not harmless for load: the older API picks the instance
+with the fewest realtime connections, request-only clients are not in that count, and every
+one that follows can land on one instance. MIGRATION and the compatibility page tell such a
+caller to set `followRefreshAddress = false` there (corrected 2026-12-02; 0.96.0's tag
+carries the first wording). There is no version check. Until
+0.96.0 no path read the answer's address (the first report of this pass found that), and a
+request-only client stayed on a leaving instance until its name was gone.
+
+- **Every refresh that installs a token follows the address, once, right after the install.**
+  `PortalAPI::refresh` / `refreshAsync` tell `PortalAPI::setRefreshedHandler`'s handler
+  (`ClientSessionProvider::refreshToken` goes through `portal_.refresh`, so the connection's
+  own refresh is covered there). `install=false` tells nobody: `installGameplayRefresh`
+  follows the address when it installs, before the reconnect, so the reconnect's assignment
+  is the first request at the new address. A new refresh path must do one or the other.
+- **The handler lives in a slot of its own** (`PortalAPI::Refreshed`, a `shared_ptr`):
+  `refreshAsync`'s completion can outlive the `PortalAPI`, and reads the handler set at that
+  time. `CrowdyClient` sets it in `installSelfHandlers()` through `self_`, as the gameplay
+  refresh's async callback reaches the client through `self_`.
+- **It is a narrower move than `moveToDatacenter()`** (`moveEndpoints(..., everything=false)`):
+  the request endpoint and `config_.httpUrl` move now; the subscription client gets
+  `setNextEndpoint` (a live socket stays, the next dial goes to the new address); the
+  realtime connection is NOT asked to reassign (the refresh put the new token on the server
+  it is on, and an API instance's address is not the realtime server's); a hub connection
+  dials a gateway and is not touched. Do not make a refresh tear down a socket that works.
+- **A socket left behind follows at the next real move.** After a refresh moved the requests,
+  a draining event's re-discovery can name the address they are already on.
+  `moveEndpoints(everything=true)` then still calls `subscriptions_->setEndpoint`, which
+  reconnects a live socket that was dialed elsewhere (`dialedEndpoint_`) even though the
+  endpoint is "already current". Without both halves `moveToDatacenter()` answers "already
+  there" and the socket sits on a draining instance until it stops.
+  `graphql_subscription_test` holds this.
+- **The answer is trusted over the remembered addresses, with one exception.** The rules of
+  `rediscoverFrom` (avoid what is remembered, fall back to the shared origin) do not apply.
+  An answer that names an address this client could not reach in the last five minutes
+  (`UnreachableAddresses`) is not followed: the client is on an address that has just
+  answered. That, and an address outside the estate, are logged once for each address
+  (`refusedRefreshAddress_`). The address in use, or no address, changes nothing and logs
+  nothing.
+- **A refresh is the way back from the shared origin.** After a fall back to it, the next
+  refresh goes through the shared origin and the instance that answers names itself.
+- **Kept connections to the address left are not closed at the move.** The transport can be
+  shared by clients still using that address, so they age out there (the idle limit below).
+- The compared thing is the address (`addressKey`), so `https://host`, `https://host/graphql`
+  and `https://HOST:443` are the address in use and move nothing.
+
+**Left as it was, and seen while testing:** a move asks the active connection for a
+reassignment (`requestReassignment`), and that includes the move made by a failed
+assignment's own re-discovery, so the connection asks for a server once more at its next
+housekeeping pass after the retry that already succeeded. `game_session_test` reads the
+assignment's own requests with `connectTimeoutMs = 0` for that reason.
+
+**The curl transport's pool (MC-44)** is in `src/graphql/http_curl.cpp`:
+
+- A handle is in the pool or in one call's hands. `returnHandle` resets it
+  (`curl_easy_reset` keeps live connections, the DNS cache, TLS sessions and the share
+  attachment), so an idle handle holds no pointer into the call it served. The header list
+  is freed after the handle is put away.
+- At most `kMaxIdleHandles` (8) idle handles; calls in flight are not bounded.
+- **Do not put the connection cache in the share object** (`CURL_LOCK_DATA_CONNECT`):
+  libcurl's documentation says sharing connections between concurrent threads is not
+  supported. The share carries cookies only.
+- `didNotReach` (could not resolve, could not connect, TLS connect failure, or a timeout
+  with `CURLINFO_PRETRANSFER_TIME` 0) frees the failing handle and every idle one. A failure
+  after the connection was made does not.
+- libcurl sends a request once more on a new connection when the server closed a kept one
+  before any byte of an answer. `http_curl_reuse_test` pins that: a server that dies between
+  applying a mutation and answering can receive it twice. Say so wherever kept connections
+  are described.
+- **A kept connection is used for 30 seconds after its last call** (`kMaxIdleConnectionSeconds`,
+  `CURLOPT_MAXAGE_CONN`, libcurl 7.65.0 and later; libcurl's default is 118). The common case
+  of the re-send above is a connection the server closed for its age, so the transport stops
+  using one before that. Measured on dev on 2026-12-01 (20:07 to 20:20 UTC, read-only, 20
+  requests, one easy handle, libcurl 8.5.0 over HTTP/2, `CURLOPT_MAXAGE_CONN` raised to 900
+  so libcurl did not close first, `CURLINFO_NUM_CONNECTS` of the call after the idle time):
+  the shared origin reused the connection after 5, 15, 30, 35, 40, 45, 50 and 55 seconds idle
+  and had closed it after 60, 120 and 300; one instance's own address reused it after 5, 15,
+  30, 60 and 120 and had closed it after 300. So the shared origin closes between 55 and 60
+  seconds and an instance between 120 and 300, and 30 is half of the shorter. Test and prod
+  were not measured. libcurl closes an over-age connection at the next call on that handle,
+  so a handle that is never used again keeps its socket until the transport is destroyed or
+  a call fails to reach its address; the handles themselves are kept for their DNS cache and
+  TLS sessions. No test waits 30 seconds. It was checked by hand on 2026-12-01 against a
+  loopback HTTP/1.1 server that counts the connections it accepts: three calls through one
+  transport, 20 and then 33 seconds apart, arrived on two connections (reused after 20,
+  re-made after 33). These figures stay out of README and MIGRATION, which say the
+  behaviour only.
+- The file includes `curl/curl.h`, which includes `windows.h` on MSVC: no `std::min` or
+  `std::max` in it.
+- `http_curl_reuse_test` (POSIX) proves reuse by the server's own count of accepted
+  connections, and brings calls together with `holdUntilTogether` instead of sleeping. A
+  new case counts connections; it never times a call. The connect-timeout cases are the
+  exception, since a timeout is a time: each checks a floor well under its timeout and a
+  ceiling of 8 seconds, which is under the 10-second request timeout that a transport
+  without the connect timeout would run to.
+- **The connection has a timeout of its own (cks-minecraft-mod MC-42, ask 4, added
+  2026-12-01 16:30 UTC).** The mod's words: one timeout for the whole request meant a call
+  to an address where nothing answers took all of it, 15 seconds for its players' clients,
+  and on a local pair 140 calls hung 15 seconds each before all 64 clients had moved.
+  `ClientConfig::connectTimeoutMs` → `GraphQLClientConfig::connectTimeoutMs` →
+  `HttpRequest::connectTimeoutMs` → `CURLOPT_CONNECTTIMEOUT_MS` (`limitConnectTime`), 5,000
+  by default (`graphql::kDefaultConnectTimeoutMs`), the shorter of it and the request's
+  timeout, 0 for none. The re-discovery probe and the Studio mod runner's client carry it
+  too. libcurl reports `CURLE_OPERATION_TIMEDOUT` for both timeouts; `didNotReach` tells
+  them apart by `CURLINFO_PRETRANSFER_TIME` 0, so a connect timeout is `Errc::Timeout`
+  (which `gotNoAnswer` counts), says "before a connection was made", and drops the kept
+  handles. It covers the name lookup, the TCP connection and the TLS handshake. The test's
+  listener accepts nothing and says nothing, dialed over `https`: the kernel completes the
+  TCP connection and the handshake is never answered, which is portable. On Linux a second
+  case hangs the TCP connection itself (a listener with a backlog of 0 and connections
+  already waiting, whose next SYN the kernel drops), asked first with a plain `connect` and
+  skipped where a kernel behaves otherwise. `HttpRequest::connectTimeoutMs` is the struct's
+  last member so that positional initialization keeps its meaning. An injected transport
+  is handed the value and nothing checks that it honors it. Seen and left: the HTTP
+  transport does not set `CURLOPT_NOSIGNAL` (the WebSocket one does); with a libcurl built
+  on the synchronous resolver, a timeout during the name lookup uses a signal, as the
+  request's timeout always has. Looked at again for 0.96.1 and left: "`CURLOPT_NOSIGNAL` on
+  the HTTP transport", below.
+- One timing run over TLS, from the build machine against dev's shared origin on 2026-12-01,
+  six `{ __typename }` requests in a row through one transport: 43 to 50 ms each with the
+  transport of 0.95, and 48 ms for the first and 15 to 16 ms for each of the other five
+  with the pool. It is the only evidence of reuse over TLS, and it is kept here, out of
+  README and MIGRATION.
+
+**The switch.** `ClientConfig::followRefreshAddress` (default true) is CrowdyJS's
+`followRefreshAddress`: false installs a refresh's token and moves nothing. The automatic
+paths read it (the portal's handler, both gameplay refreshes); a caller's own
+`followRefreshAddress(token)` is not stopped by it.
+
+**The release pass of 2026-12-01 (0.96.0): the pin, the schema, and what was written in
+headers until 0.96.1.** The dated group and the four header documents below lasted one day:
+"0.96.1" after this list says what became of them.
+
+- The pin is CrowdyJS 18.42.0 (`dev/v18.42.0`, eaf8792). The parity tools ran against a
+  clone at that tag in `/tmp`, built there, with `CROWDYJS_PATH` set: a sibling checkout on
+  another branch is refused ("parity target mismatch"), and `/tmp` does not last.
+- `schema.gql` is the published SDL again (`npm run schema:drift` said it had moved:
+  v2.91.0's `newOrganizationGraceDays`, an operator's field that nothing here selects). The
+  SDL the docs site serves has that field and none of what v2.95.0 added; which Application
+  API release it was taken from was not read. Dev and test run v2.95.1 (the release brief's
+  word, not checked from here).
+- **CrowdyJS 18.42.0's schema is ahead of the published one by what v2.95.0 added**, nine
+  differences: the roots `fleetSessions`, `voxelUpdateCount` and `deleteVoxelUpdates`, their
+  inputs and answers (`FleetSessionInfo`, `VoxelUpdateSelectionInput`, `VoxelUpdateCount`,
+  `DeleteVoxelUpdatesInput`, `DeleteVoxelUpdatesResult`) and
+  `OrgManagedPlayerSettings.fleetSessionsOpen`. They are a dated group in `SCHEMA_BASELINE`
+  (three `classifySchema` blocks, "2026-12-01, CrowdyCPP 0.96.0"), every one `COVERED`,
+  as 0.94.0's fleet group was.
+- **They are covered because the calls are wrapped from documents written in the headers**
+  (0.94.0's way; codegen validates `operations/` against `schema.gql`, so a document that
+  names a field the published SDL lacks cannot be generated, and a generated file is never
+  edited by hand): `FleetSessionsAPI::kFleetSessionsDocument` (`list`),
+  `VoxelsAPI::kVoxelUpdateCountDocument` and `kDeleteVoxelUpdatesDocument` (`count`,
+  `remove`, `removeUntilComplete`), and `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument`
+  (the generated settings document with `fleetSessionsOpen`). Each is CrowdyJS 18.42.0's
+  document, as written. The root scan and the audience test read `R"gql(...)gql"` constants.
+  `settings()` therefore needs Application API v2.95.0 now, as CrowdyJS 18.42.0's does.
+- The audience was read in cks-game-api at `origin/dev` before wrapping: `fleetSessions` is
+  behind `OrgTokenAuthGuard` (an org token, or an organization admin's session), and the two
+  voxel fields behind `manage_apps` on the app. None is an operator's.
+- `voxels().remove` and `removeUntilComplete` are CrowdyJS's `delete` and
+  `deleteUntilComplete` (`METHOD_ALIASES`; `delete` is a C++ keyword).
+  `removeUntilComplete` has no async twin (`ASYNC_TWIN_WAIVERS`: a blocking loop, as
+  `waitForBuild`). Its comments and MIGRATION give no figure for how long one call removes
+  or how many chunks it announces: those are the platform's to change.
+- `fleetSessions().close` had no guard here to change (CrowdyJS's page guard is a browser
+  exclusion): its comments now say an organization admin's session may end any session of
+  the organization (Application API v2.95.0).
+- The two `NATIVE_FIRST_SURFACES` entries went stale at the re-pin, as written, and are
+  gone. In their place: `src/estate.ts` and `src/unreachable-addresses.ts` in
+  `CROSS_CUTTING_EXPORT_MODULES`, two more exports mapped (`REDISCOVER_PROBE_TIMEOUT_MS` to
+  `graphql::kRediscoverProbeTimeoutMs`, `assertOrganizationServerForOrgToken` a browser
+  exclusion), and eleven `CROSS_CUTTING_BEHAVIORS` entries with markers
+  (`request-path-unreachable-count`, `request-names-its-endpoint`, `got-no-answer`,
+  `request-path-rediscovery`, `request-only-client-app-id`, `rediscover-callers-callback`,
+  `refresh-answer-address`, `follow-refresh-address-switch`, `refresh-resend`,
+  `voxel-updates-delete-max-calls`, `fleet-session-listing`). Two of them record a
+  difference kept on purpose: CrowdyJS moves nothing on a refresh while its realtime
+  connection is wanted (its requests and its socket share an instance), and CrowdyJS
+  follows its caller's re-discovery callback as given.
+
+**0.96.1 (2026-12-02): the published schema caught up, and 0.96.0 never left dev.** The docs
+reached production at about 03:31 UTC, a day after 0.96.0 was tagged. `promote.mjs` to test
+had already refused 0.96.0 at `parity:repin` (the dated group stale against the schema of
+CrowdyJS `test/v18.42.0`), as 0.94.0 was refused. 0.96.1 is the release that goes through
+the tiers. **Test and prod are at 0.95.0** (`test/v0.95.0`, `prod/v0.95.0`): 0.95.1 was
+merged to dev and never tagged, and 0.96.0 has `dev/v0.96.0` only, so the promotion of
+0.96.1 carries all three, and MIGRATION's 0.96.1 entry says so. What it did, which is the recipe for the next dated group:
+
+1. Checked the served SDL itself, after the docs site's production deploy and not at its
+   tag: `curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c deleteVoxelUpdates`
+   above 0, then `npm run schema:drift` (it said the SDL had moved).
+2. `node scripts/schema-sync.mjs && node scripts/codegen.mjs`. Parity then said
+   `schema differences=0 ... stale=9`: every entry of the group stale, as written.
+3. Deleted the dated group from `SCHEMA_BASELINE` and left a note in its place.
+4. Moved the four documents to `operations/`, copied from the pinned CrowdyJS: the
+   `FleetSessions` query appended to `operations/fleetSessions/FleetSessions.graphql`,
+   `operations/voxels/VoxelUpdateCount.graphql` and `DeleteVoxelUpdates.graphql` as files,
+   and `fleetSessionsOpen` into the settings query of
+   `operations/managedPlayers/ManagedPlayers.graphql`. `node scripts/codegen.mjs` again
+   (365 operations).
+5. Made the header constants aliases of the generated ones under the names 0.96.0
+   published (`FleetSessionsAPI::kFleetSessionsDocument` is
+   `gen::fleetSessions::kFleetSessionsIsolatedDocument`; `gen::fleetSessions::kFleetSessionsDocument`
+   is the whole file, a different thing with nearly the same name). **Compare each generated
+   document with the one the last release sent, byte for byte, before committing** (the
+   header at the release's tag against `crowdy/generated/operations.hpp`): all four were
+   identical. `managed_players_test` holds the settings document equal to the generated one.
+6. `node tools/parity/parity.mjs --crowdyjs <checkout at the pin> --strict --write docs/parity-matrix.md`
+   (`schema differences=0 ... stale=0`), `npm run check:release`, the builds and `ctest`.
+7. A patch version, because generated headers ship. A patch needs no change to the Opus
+   job's `find_package(CrowdyCPP 0.96 ...)` or the consumer's: the package's compatibility is
+   `SameMinorVersion`.
+
+**A release that carries a dated `SCHEMA_BASELINE` group stays on dev** (0.94.0, 0.96.0: twice
+in a week). The group is honest on the day it is written and stale the day the docs reach
+production, and the promotion re-syncs the schema from CrowdyJS at the destination, which
+already has the fields. Either wait for the published SDL before tagging, or tag on dev
+knowing that the patch release that removes the group is the one that is promoted, and say
+so in MIGRATION as 0.96.1's entry does.
+
+**`CURLOPT_NOSIGNAL` on the HTTP transport was looked at for 0.96.1 and left, on purpose.**
+It is not a few lines that are clearly right:
+
+- libcurl's own words (`libcurl-thread`, 8.13): with several threads, set it to 1 on every
+  handle; with it set, "your application needs to deal with the risk of a SIGPIPE (that at
+  least the OpenSSL backend can trigger)"; and left at 0 it "does not work in a threaded
+  situation", because libcurl saves and restores the process's SIGPIPE handler around each
+  call and another thread can be mid-transfer when it is restored.
+- So setting it trades one exposure for another. Without it, a libcurl built on the
+  synchronous resolver times a name lookup out with SIGALRM (the builder's 8.5.0 reports
+  `AsynchDNS`, the threaded resolver, where no signal is used; other builds were not
+  looked at), and the SIGPIPE guard is racy. With it, libcurl stops guarding SIGPIPE at all, and whether a write on a
+  connection the server closed can raise one depends on the libcurl and the TLS backend.
+  libcurl 8.13 writes through its own `send` with `MSG_NOSIGNAL` for OpenSSL
+  (`lib/vtls/openssl.c`, `ossl_bio_cf_out_write`); the HTTP transport supports older
+  releases, where that was not read. A kept connection the server closed is exactly what
+  0.96.0's pool writes to.
+- Doing it properly means the SDK also owns SIGPIPE for the length of a call (block it on
+  the calling thread and consume a pending one, POSIX only, differently on macOS), or the
+  HTTP transport gets a minimum libcurl, or the host application is told to ignore SIGPIPE.
+  Each is a decision for Michael, and none can be tested here without a libcurl that
+  raises one.
+- The WebSocket transport sets `CURLOPT_NOSIGNAL` 1 and has since it was written. It needs
+  libcurl 8.13, where the OpenSSL path above applies.
+
+**What is left after 0.96.0 and 0.96.1** (2026-12-02):
+
+- This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.96`),
+  a CODEOWNERS path, as every minor bump does.
+- cks-docs has nothing on `ClientConfig::appId`, the request path's re-discovery, the fall
+  back to the shared origin, the address a refresh answers, the rule for a server-named
+  address or the kept connections.
+- CrowdyJS follows its caller's re-discovery callback as given; holding it to the rule is a
+  follow-up for CrowdyJS. CrowdyPy re-vendors at the 0.96.1 tag of its tier (0.96.0 exists
+  on dev only).
+- Nobody has run this against a tier with an instance removed or draining, or against
+  Application API v2.95.1 (the proof is the fake transports and the loopback server, one
+  timing run and the idle measurement against dev). v2.95.1 is on every tier since
+  2026-12-02, prod at 03:16 UTC (the 0.96.1 brief's word, not checked from here). `e2e_fleet_session` has no step for
+  `list` or an admin's `close`, and nothing live has called `voxels().count` or `remove`.
+- The promotion of 0.96.1 to test and prod: CrowdyJS 18.42.0 is at both destinations
+  (`test/v18.42.0`, `prod/v18.42.0`), and `npm run schema:drift` first, as always.
+- `execGatewayRefusal` refuses a gateway whose host or port has a percent sign or a byte
+  outside ASCII since 0.96.1, by `graphql::whyHostNotPlain`, the function `whyNotFollow`
+  asks. It was recorded here as left after 0.96.0's security review. Its other checks are
+  still a rule of their own (a hub connect token may also go to the default origin's
+  estate and to a loopback pair), and CrowdyJS's copy needs no such case because `new URL`
+  normalizes the host it compares; the shared fixture has no such gateway.
+- `CURLOPT_NOSIGNAL` on the HTTP transport: left, see above.
+
+## libcurl WebSockets on Windows (0.95.1)
+
+`src/graphql/websocket_curl.cpp` includes `curl/curl.h`, which includes `windows.h`
+on MSVC. `crowdy_websocket_curl` defines `NOMINMAX`, the file defines it again
+before that include, and `src/graphql/curl_windows.hpp` (after `<limits>`)
+undefines `min` and `max`, because MSVC's `<limits>` restores them. The queued-byte
+cap calls `(std::numeric_limits<std::size_t>::max)()`. `tests/windows_curl_max_test.cpp`
+compiles that shape with the macros defined; `tests/parity/windows-curl-websocket.test.mjs`
+holds the include order. A `#error` in the cpp fires if the macros are still defined.
+
+The configure probe is `try_run`, not `check_cxx_source_runs`. A result of
+`FAILED_TO_RUN` (Windows: the debug `libcurl-d.dll` is not on `PATH`, so
+`CreateProcess` fails) or exit 127 (the dynamic linker could not load a shared
+library) is inconclusive: `cmake/CrowdyCurlWebSockets.cmake` keeps the transport
+and CMake warns. Exit 0 builds it. Any other exit after a successful compile
+means libcurl did not advertise `ws` and `wss`, and the transport stays out.
+A probe that fails to compile also leaves it out. On Windows, configure prepends
+the libcurl DLL directories it can see (an import library in `lib/` contributes
+the sibling `bin/`, including `debug/bin`) to `PATH` for the probe only, then
+restores `PATH`. The factory still checks `ws` and `wss` at run time.
+`tests/curl_ws_probe_result.cmake` is the decision table (`ctest -R curl_ws_probe_result`).
+
+Do not switch this probe back to `check_cxx_source_runs`. That macro stores
+`FAILED_TO_RUN` as a failed test, the transport disappears, and every
+`ExecConnection` then fails `NotConnected` ("no WebSocket transport"). The
+symbols check (`curl_ws_recv` / `curl_ws_send`, libcurl 8.13+) stays a compile
+check; only the protocol advertisement is a run check.
 
 ## Writing tests against `graphql::Json`
 

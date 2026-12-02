@@ -1,5 +1,242 @@
 # CrowdyCPP migration notes
 
+## 0.96.0 A client whose requests get no answer finds another address, and connections are kept
+
+Pinned to CrowdyJS 18.42.0 (`dev/v18.42.0`), which carries the same changes with the two differences named
+below. What it needs from the platform:
+
+- Application API v2.95.0 for the calls that release adds: `fleetSessions().list`, an organization admin's
+  `fleetSessions().close`, `voxels().count`, `voxels().remove`, and `voxels().removeUntilComplete`. The same
+  release makes a repeated token refresh safe, which the refresh resend relies on.
+- Application API v2.95.0 for `admin().managedPlayers().settings()`, which now selects `fleetSessionsOpen`. An
+  earlier Application API refuses the selection. This is the one call whose requirement rose.
+- Application API v2.95.1 for the rule that a client uses the address its token refresh answers. The rule is
+  harmless with an earlier Application API.
+- Nothing newer for the rest: re-discovery from the request path, the rule for a server-named address, the kept
+  connections, and no redirects work with any Application API this SDK supported before.
+
+Application API v2.95.1 is on dev and test. Your code needs a change in seven cases:
+
+- It builds a client that only makes requests (no subscription, no realtime connection) for an app, and that
+  client should recover when its API instance goes away. Set `ClientConfig::appId` and `ClientConfig::discoveryUrl`
+  on it, or build its configuration with `gameClientConfig(token, base)`, which sets both from the app token.
+- It counted on a refused realtime-server assignment being asked again at once. A refusal is now returned to you.
+  Wait `failure.retryAfterMs`, then call `connection->connect()`, or give `startGameSession` more
+  `connectAttempts`, which waits for you.
+- It must not move because requests failed. Set `ClientConfig::rediscoverAfterFailures = 0`, which switches off
+  the request path's count and the subscription socket's. A client with no `discoveryUrl` and no `rediscover`
+  callback never re-discovers, as before. To keep a client on its endpoint when a token refresh answers another
+  address, set `ClientConfig::followRefreshAddress = false`.
+- It reads `admin().managedPlayers().settings()` against an Application API before v2.95.0. Move that tier to
+  v2.95.0 first, or stay on 0.95.1 there.
+- It relies on the default HTTP transport following a redirect. The transport follows none now, and a 3xx is
+  returned as the response it is. Point `ClientConfig::httpUrl` at the address that answers.
+- It injects an HTTP transport of its own (`ClientConfig::transport` or `asyncTransport`). Switch off redirect
+  following in the HTTP stack it wraps, for the reason under "No redirect is followed" below.
+- It reaches the Application API through something that takes more than 5 seconds to make a connection. Raise
+  `ClientConfig::connectTimeoutMs`, or set it to 0 for no connect timeout, as before.
+
+What happened. On December 1, 2026 an API instance was removed while live app tokens still named it. Under direct
+connect an app token's `applicationApiUrl` names one instance, and that instance's name stopped resolving. A game
+server that held one request-only client for each player saw every request fail with `Could not resolve
+hostname`, including the token refreshes, until its players had to sign in again. The SDK already knew how to
+ask the shared origin where to go (`discoveryUrl`), but only a failing subscription socket or a realtime
+connection made it ask. The game server's team reported three things (cks-minecraft-mod MC-31, MC-42, and MC-44),
+and each is a change below.
+
+What changed:
+
+- **A refused assignment is not asked again at once (MC-31).** When `serverWithLeastClients` failed for any
+  reason, the client re-discovered and, if that moved it, asked for a server again immediately. Measured with a
+  pass-through that answered `serverWithLeastClients` with the Application API's busy answer (`PLATFORM_BUSY`,
+  `retryAfterMs` 1300): the client asked the shared origin 1 ms later and asked for a server again 174 to 199 ms
+  after the refusal. Now the client re-discovers and retries once only when the assignment got no answer from the
+  Application API (`graphql::gotNoAnswer`, below). An answer is returned as it is: `PLATFORM_BUSY` with its wait,
+  any other refusal code, whatever HTTP status it came with, or an answer that names no server.
+  `GameSession::failure` and `Connection::lastAssignmentFailure()` carry the code and `retryAfterMs`, as since
+  0.95.0. A `WRONG_DATACENTER` answer is still followed inside the request, before you see an outcome.
+- **Requests that get no answer start a re-discovery (MC-42).** The client counts requests in a row that got
+  no answer from the Application API. `graphql::gotNoAnswer(outcome)` is the rule, the same one CrowdyJS and
+  CrowdyPy count by: a network failure, a timeout, a body that is not GraphQL, or a 502, 503, or 504 that
+  carries no GraphQL errors, which is what a gateway in front of the API answers when the API behind it is not
+  there. A REST call (`getOutcome`, `getAsync`) counts when it ends in a transport failure other than a
+  cancellation or an oversized body. Any answer starts the count again, and a refusal is an answer whatever
+  status it came with: the API's busy answer is a 503 that carries `PLATFORM_BUSY`, and it never starts a
+  re-discovery. A cancelled request counts for nothing either way. At
+  `ClientConfig::rediscoverAfterFailures` (3 by default, the number the subscription socket already used) the
+  client asks the shared origin where its app is served and moves there: its requests, its subscription socket,
+  and its next realtime-server assignment. The request that failed is not sent again, because a mutation that
+  timed out may have been applied. Your next request goes to the new address.
+- **A request-only client knows its app.** Re-discovery asks about an app, and until now the client read the
+  app only from its live realtime connection, so a client without one could not ask. `ClientConfig::appId` is
+  the app as a decimal string. `activeAppId()` answers the live connection's app when there is one and
+  `ClientConfig::appId` otherwise. `gameClientConfig()` and `startGameSession()` set it from the token. A client
+  that knows no app logs one warning the first time it would have re-discovered, and stays where it is.
+- **The client does not follow an answer onto an address that just failed.** Measured after the incident, with both
+  instance names of a datacenter unreachable: re-discovery moved one client of 64, and that one onto the other
+  unreachable name. For the rest the shared origin named an address the client had just failed to reach, or
+  the one it was on. The client now remembers the addresses it could not reach: at most 8, each for 5 minutes
+  (`graphql::UnreachableAddresses`). When the shared origin's answer names one of them, the client moves to the
+  shared origin itself (`ClientConfig::discoveryUrl`), which has just answered. Gameplay requests then go
+  through the shared balancer until something moves the client again: a `WRONG_DATACENTER` answer, a
+  `SERVER_DRAINING` event, or another re-discovery. The rule for a server-named address (below) applies to this
+  move as to any other.
+- **You can say what you could not reach, and learn what happened.**
+  `RediscoverResult rediscoverEndpoint(appId, unreachable)` takes URLs or hosts you failed to reach, treats the
+  address in use as one of them, and returns `moved`, the `endpoint` now in use, `onSharedOrigin`, and
+  `nowhereElse` (the client asked and had nowhere to go). `bool rediscoverEndpoint(appId)` works as before: an
+  answer that names the address in use is no move. Both share the remembered addresses.
+- **The curl transport keeps its connections (MC-44).** Every call used to create a libcurl handle and free it,
+  so every call resolved the name, opened a TCP connection, and made a TLS handshake. The transport now keeps
+  up to 8 idle handles, each with its connections (used again for 30 seconds after their last call), its DNS
+  cache (libcurl keeps a name for 60 seconds), and its TLS sessions. A call on a kept connection skips the DNS
+  lookup, the TCP connection, and the TLS handshake. The pool belongs to one transport. Clients that share a
+  transport (`ClientConfig::transport`) share its connections and its cookie jar, and clients that each use the
+  default each keep their own. Timeouts, cancellation, the response limit, headers, cookies, and the protocol limits
+  are unchanged.
+- **What the kept connections change.** A kept connection that has been idle for 30 seconds is not used again:
+  the next call opens a new one and the transport closes the old one. A server closes a connection that has
+  been idle for long enough, and 30 seconds keeps the transport from sending on one at that moment. A call
+  that does not reach its address (the name does not resolve, nothing accepts the connection, the TLS
+  handshake fails, or the time runs out before the connection is made) frees the handle it used and every idle
+  one, so the next call resolves and connects from nothing. When a
+  server closes a kept connection after it read a request and before it sent any of an answer, libcurl sends
+  that request once more on a new connection. With the 30-second limit that is left to a server that stops
+  while it holds a request: one that dies between applying a mutation and answering it can receive that
+  mutation twice.
+- **The connection has a timeout of its own (MC-42).** `ClientConfig::timeoutMs` is for the whole request, and
+  it was the only timeout, so a call to an address where nothing answers waited all of it before it counted as
+  a request that got no answer. `ClientConfig::connectTimeoutMs` (5 seconds by default) is the time allowed for
+  the connection alone: the name looked up, the TCP connection made, and the TLS handshake done. When it runs
+  out the call fails as a timeout (`Errc::Timeout`, `CrowdyTimeoutError`) whose message says "before a
+  connection was made". It counts toward the request path's re-discovery, which therefore starts sooner, and
+  it frees the kept connections, as any call that does not reach its address does. The shorter of the two
+  timeouts is used, so the connect timeout is never longer than `timeoutMs`. Set it to 0 for no connect
+  timeout. A slow answer is unchanged: once the connection is made, only `timeoutMs` applies.
+  `GraphQLClientConfig::connectTimeoutMs` is the same for a bare `GraphQLClient`, and a transport you inject
+  receives it in `HttpRequest::connectTimeoutMs`. The subscription socket and the realtime connection keep
+  their own (`SubscriptionOptions::connectTimeoutMs`, `GameSessionOptions::connectTimeoutMs`).
+- **The re-discovery probe waits 10 seconds at most**, or the client's own timeout when that is shorter. It now
+  runs on the thread of a request that has just failed, before that request's result is returned or delivered.
+- **A moved `CrowdyClient` keeps working with its connection.** The realtime connection's re-discovery callback
+  held the address of the client it was made in. After `CrowdyClient b = std::move(a)`, a reassignment that
+  re-discovered called into `a`. It now reaches the client that owns the connection.
+- **A bare `GraphQLClient`** gets the same signal from `setUnreachableHandler(afterFailures, handler)`. The
+  handler receives an `UnreachableEndpoint` (the endpoint, the count, and the transport's message) and runs
+  outside the client's locks, once for requests that fail together. A probe made from it must use another
+  `GraphQLClient`, because this one's endpoint is the address that does not answer.
+- **A client uses the address its token refresh answers.** From Application API v2.95.1, an instance answers
+  `refreshAppToken` with its own address while it stays in service, and with another instance's address when it
+  is about to be removed. So the answer's `applicationApiUrl` differs from the address in use in two cases: the
+  instance is leaving, or the client called through the shared origin. Until now the client installed the new
+  token and stayed where it was, so a client that only makes requests kept refreshing on an instance that was
+  about to be removed. Now, once a refresh has installed its token, the client's requests go to the answered
+  address from the next request on. Every refresh does this: `portal().refresh()` and `refreshAsync()`,
+  `refreshGameplayToken()` and `refreshGameplayTokenAsync()`, and the realtime connection's own refresh.
+  The deprecated `gameApiUrl` is read when `applicationApiUrl` is empty.
+- **What a refresh's address does not move.** A subscription socket that is open stays open on the address it
+  has. The next socket to open, which is a first subscribe or a reconnect after a failure, dials the answer's
+  `applicationApiWsUrl`, or the address derived from `applicationApiUrl` when that field is empty.
+  `watchRealtimeControl()` still moves an open socket when its instance says it is draining. The realtime
+  connection keeps its server and a hub connection is untouched, because neither uses the API instance's
+  address. The HTTP transport's kept connections to the address left are not closed at the move, because
+  another client may share the transport. The transport stops using them once they have been idle for 30
+  seconds, as it does with every kept connection.
+- **When a refresh's address is not used.** The client stays where it is when the answer names no address, the
+  address in use, an address the rule for a server-named address refuses (below), or an address the client
+  could not reach in the last 5 minutes. It logs the last two once for each address.
+- **With an Application API before v2.95.1** a refresh answer names an instance chosen anew, which is another
+  instance most of the time. The client then moves its requests to another instance in service at each
+  refresh. Every request still reaches an instance that serves it. Each move opens a new connection.
+- **For code of your own.** `CrowdyClient::followRefreshAddress(token)` applies the same rule to an answer you
+  obtained by a path of your own, and returns whether the requests moved.
+  `PortalAPI::setRefreshedHandler(handler)` is called with a refresh's answer once its token is installed, for
+  a `PortalAPI` you built over a bare `GraphQLClient`. `GraphQLSubscriptionClient::setNextEndpoint(url)` sets
+  where the next socket dials and leaves an open one alone.
+- **One rule for an address a server names.** A client is moved on a server's word in four ways: a
+  `WRONG_DATACENTER` answer, the shared origin's answer to a re-discovery, the fall back to the shared origin,
+  and the address a token refresh answers. Each sends the player's token to the address named. All four now ask
+  `graphql::whyNotFollow(current, candidate)` first, for the API address and for the WebSocket address when
+  the answer names one, and the client stays where it is when either is refused. It logs the refusal once for
+  each address, by host and port only. The rule refuses:
+  - an address outside the client's estate, as before (the last two labels of the host must match);
+  - any other host when either host is an IP literal. `1.2.3.4` and `5.6.3.4` share their last two labels and
+    counted as one estate. A host is an IP literal when it is a bracketed IPv6 address or its last label is a
+    number, which covers the shorter spellings a resolver also reads as an address;
+  - `http` or `ws` when the address in use is `https` or `wss`. A client on `http` may still be moved to `http`,
+    which is what a local stack does, and any client may be moved to `https` or `wss`;
+  - an address with userinfo (`https://name@host`), a backslash, a space, or a control character, a host with
+    a trailing dot or an empty label, and anything that is not `http`, `https`, `ws`, or `wss`;
+  - a host or port with a percent sign or a character outside ASCII, even the client's own. The rule compares
+    the host as it is written and decodes nothing, and an HTTP stack may decode `%2e` to a dot or convert such
+    a name before it connects. An IPv6 address with a zone id is such a host.
+  Until now the WebSocket address of a `WRONG_DATACENTER` answer, of a re-discovery answer, and of a refresh
+  answer was not checked at all: only the API address was held to the estate. `moveToDatacenter()` applies the
+  rule, so a call of your own with a server's addresses is held to it too. `graphql::mayFollow` is the same
+  rule as a yes or no.
+- **Your own re-discovery callback is held to the same rule.** An answer from `ClientConfig::rediscover` was
+  held to the estate before this release, and it still is: it goes through `graphql::whyNotFollow` as the
+  shared origin's answer does, for the API address and the WebSocket address. What such a callback answers is
+  most often a server's answer passed on, such as a re-mint's `applicationApiUrl`. The addresses you put in
+  `ClientConfig` yourself are your word and are not checked.
+- **No redirect is followed.** The default HTTP transport used to follow up to five redirects, to any `http` or
+  `https` host (from `https`, to any `https` host). Every request carries the player's token, and a sign-in
+  carries a password in its body. A 307 or 308 sends the same body to wherever the `Location` header says, and
+  libcurl before 7.58.0 sent the `Authorization` header to another host as well (before 7.83.0, to another port
+  or scheme of the same host). The re-discovery probe is such a request. The transport now follows no redirect
+  and returns the 3xx as the response. A transport you inject must do the same.
+- **A refresh that gets no answer is sent again (cks-minecraft-mod MC-38).** From Application API v2.95.0 the
+  old token stays valid for one minute after a refresh, and a refresh sent again with it in that minute answers
+  the same new token. When a refresh gets no answer (`graphql::gotNoAnswer`), `portal().refresh()` sends it
+  again with the token still held, to the endpoint the first send went to, twice at most, 0.5 and then 2
+  seconds later (`domains::kAppTokenRefreshResendWaitsMs`), and then reports the last failure as it always
+  reported one. A refusal is an answer and is sent once. Nothing is sent again when the token the client holds
+  changed during the wait. If every send fails, the token held is unchanged, and a refresh you make within the
+  minute answers the same new token. `refreshGameplayToken()` and the realtime connection's own refresh do the
+  same, because they refresh through `portal()`. The blocking forms wait on the calling thread, so a refresh
+  that gets no answer three times returns up to 2.5 seconds later than before, plus the two extra requests.
+  `PortalAPI::setResendWait(fn)` replaces the sleep with a function of your own. The async forms wait on the
+  client's dispatcher, so the resend leaves from a later `poll()`; a `PortalAPI` over a `GraphQLClient` with no
+  dispatcher reports the first failure. With an Application API before v2.95.0 the old token ends at once, so
+  a resend after a lost answer is refused, which is the failure you had before. Every other mutation is still
+  sent once. `RequestOptions::endpoint` is how a request names the endpoint it goes to, and
+  `graphql::throwOutcome(outcome)` throws what `request()` throws for a failed outcome.
+- **The switch for a refresh's address.** `ClientConfig::followRefreshAddress` is true by default, as CrowdyJS's
+  `followRefreshAddress` is. Set it false and a refresh installs its token and moves nothing. A call of your own
+  to `CrowdyClient::followRefreshAddress(token)` still follows.
+- **The open fleet sessions, and an admin's close (Application API v2.95.0).** `fleetSessions().list(orgId,
+  appId)` answers the organization's open sessions as `FleetSessionListing` values: the session's `gameTokenId`,
+  its app, the id of the org token that opened it, `maxPlayers`, and when it was opened, last refreshed, and
+  when it expires. No answer carries a session's token. Leave `appId` empty for every app of the organization.
+  Two callers may list: an org token with the `fleet:session` scope, for its own organization, and an admin of
+  the organization with a session that holds `manage_players`. `fleetSessions().close(appId, gameTokenId)` now
+  takes that admin's session as well, and with it ends any session of the organization in the app, whichever
+  org token opened it. A game server that is killed leaves its session open: `list` finds it, and an admin's
+  `close` ends it. With an org token, `close` still ends only a session that token opened.
+- **How many fleet sessions are open.** `admin().managedPlayers().settings()` answers `fleetSessionsOpen` beside
+  `maxFleetSessions`.
+- **Counting and removing recorded voxel edits (Application API v2.95.0).** `voxels().count(selection)` counts
+  an app's recorded edits and the chunks that hold them, for the whole app, a box of chunks, a time window, or
+  a box and a window. `voxels().remove(input)` removes them (`deleteVoxelUpdates`; CrowdyJS calls it `delete`,
+  which C++ cannot). It is a dry run unless the input says `dryRun: false`, and `dryRun: false` cannot be
+  undone. One call removes for a bounded time and answers `complete: false` when edits are left.
+  `voxels().removeUntilComplete(input, maxCalls)` calls it again with the same input until the answer is
+  complete or `maxCalls` calls were made (40 by default, `kVoxelUpdatesDeleteMaxCalls`), and answers a
+  `VoxelUpdatesDeletion` with the totals. All three need `manage_apps` on the app. `count` and `remove` have
+  `Async` forms; `removeUntilComplete` blocks, so an event loop calls `removeAsync` until `complete`.
+- **Where CrowdyJS 18.42.0 differs.** A CrowdyJS client moves nothing on a refresh while its realtime
+  connection is wanted, because its requests and its socket share an instance. A native client's requests move,
+  and its sockets stay. CrowdyJS follows the answer of the caller's own re-discovery callback as given; this
+  SDK holds it to the rule for a server-named address, as it held it to the estate before.
+- **Documents written in the headers, for now.** This SDK generates its GraphQL documents against the
+  published schema, which does not carry the fields Application API v2.95.0 added. The four documents that
+  name them are written in the headers until it does: `FleetSessionsAPI::kFleetSessionsDocument`,
+  `VoxelsAPI::kVoxelUpdateCountDocument`, `VoxelsAPI::kDeleteVoxelUpdatesDocument`, and
+  `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument`. They are CrowdyJS 18.42.0's documents, as written.
+  Your calls do not change when they move to the generated set.
+- **CrowdyPy** binds the replication `Connection`, `WorldSession`, and their wrapper seams. None of them
+  changed, so re-vendoring at this release changes nothing it binds.
+
 ## 0.95.1 The libcurl WebSocket transport builds on Windows
 
 Your code needs no change. Pinned to CrowdyJS 18.41.0, the same as 0.95.0.

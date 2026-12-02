@@ -29,23 +29,69 @@ class AssignmentHttp final : public graphql::IHttpTransport {
  public:
   std::vector<graphql::HttpRequest> requests;
   int refuseFirst = 0;
+  /// serverWithLeastClients requests sent, answered or not.
   int assignments = 0;
+  /// gameClientBootstrap requests sent (the re-discovery probe).
+  int bootstraps = 0;
   /// What a refused assignment answers; the default names no wait.
   std::string refusal =
       R"({"errors":[{"message":"No available servers found","extensions":{"code":"UNAVAILABLE"}}]})";
+  int refusalStatus = 200;
+  /// Hosts that give no answer: a request to one fails as libcurl's does for a name that does
+  /// not resolve.
+  std::vector<std::string> unreachable;
+  /// The origin gameClientBootstrap names; empty, the probe is answered like any other call.
+  std::string bootstrapNames;
+  /// refreshAppToken requests sent, and the origin their answer names (empty: none).
+  int refreshes = 0;
+  std::string refreshNames;
 
   graphql::HttpResponse send(const graphql::HttpRequest& request) override {
+    return sendOutcome(request).response;
+  }
+
+  graphql::HttpOutcome sendOutcome(const graphql::HttpRequest& request) noexcept override {
     requests.push_back(request);
-    if (request.body.find("ServerWithLeastClients") != std::string::npos) {
-      ++assignments;
+    const bool assignment = request.body.find("ServerWithLeastClients") != std::string::npos;
+    const bool bootstrap = request.body.find("GameClientRediscover") != std::string::npos;
+    const bool refresh = request.body.find("RefreshAppToken") != std::string::npos;
+    if (assignment) ++assignments;
+    if (bootstrap) ++bootstraps;
+    if (refresh) ++refreshes;
+    for (const std::string& host : unreachable) {
+      if (request.url.find(host) != std::string::npos) {
+        return {Errc::SocketError, {}, "HTTP request failed: Could not resolve hostname"};
+      }
+    }
+    if (assignment) {
       if (refuseFirst > 0) {
         --refuseFirst;
-        return {200, refusal};
+        return {Errc::Ok, {refusalStatus, refusal}, {}};
       }
-      return {200,
-              R"({"data":{"serverWithLeastClients":{"serverId":"server-1","ip4":"127.0.0.1","ip6":"","clientPort":39001,"status":"READY","peers":[],"clients":"0","cpuPeakPct":0,"updatedAt":"","createdAt":""}}})"};
+      return {Errc::Ok,
+              {200,
+               R"({"data":{"serverWithLeastClients":{"serverId":"server-1","ip4":"127.0.0.1","ip6":"","clientPort":39001,"status":"READY","peers":[],"clients":"0","cpuPeakPct":0,"updatedAt":"","createdAt":""}}})"},
+              {}};
     }
-    return {200, R"({"data":{"ok":true}})"};
+    if (refresh) {
+      // A new token, authorized on the realtime server the client named, and the address
+      // to use from now on.
+      const std::string url = refreshNames.empty() ? std::string("null") : "\"" + refreshNames + "\"";
+      return {Errc::Ok,
+              {200, R"({"data":{"refreshAppToken":{"token":")" + std::string(64, 'b') +
+                        R"(","gameTokenId":"9007199254740994","userId":"9","appId":"107209219611648","expiresAt":"2099-01-01T00:00:00.000Z","applicationApiUrl":)" +
+                        url + R"(,"gameApiUrl":)" + url +
+                        R"(,"applicationApiWsUrl":null,"gameApiWsUrl":null,"discoveryUrl":"https://ck.game.invalid","launchUrl":null,"runtimeGate":null,"authorizedServer":{"ip4":"127.0.0.1","clientPort":39001}}}})"},
+              {}};
+    }
+    if (bootstrap && !bootstrapNames.empty()) {
+      return {Errc::Ok,
+              {200, R"({"data":{"gameClientBootstrap":{"applicationApiUrl":")" + bootstrapNames +
+                        R"(","gameApiUrl":")" + bootstrapNames +
+                        R"(","applicationApiWsUrl":null,"gameApiWsUrl":null,"discoveryUrl":"https://ck.game.invalid"}}})"},
+              {}};
+    }
+    return {Errc::Ok, {200, R"({"data":{"ok":true}})"}, {}};
   }
 };
 
@@ -103,6 +149,13 @@ void testGameClientConfig() {
   CHECK_EQ(game.discoveryUrl, std::string("https://ck.game.invalid"));
   CHECK(game.wsEndpoint.empty());
   CHECK_EQ(game.timeoutMs, 1234L);
+  // The app the token is for (0.96.0): what the client asks the shared origin about.
+  CHECK_EQ(game.appId, std::string("107209219611648"));
+  base.appId = "5";
+  CHECK_EQ(gameClientConfig(appToken(), base).appId, std::string("107209219611648"));
+  domains::AppTokenResponse appless = appToken();
+  appless.appId.clear();
+  CHECK_EQ(gameClientConfig(appless, base).appId, std::string("5"));
 
   // A token without its own origins (an older API, a local stack) goes to the fallback, then
   // to what the base had.
@@ -346,6 +399,257 @@ void testAssignmentRetriesAndFailures() {
   CHECK(assigned.connection->state() == replication::ConnState::Connecting);
 }
 
+// 0.96.0 (cks-minecraft-mod MC-31). An assignment the Application API answered with a refusal
+// is handed to the caller as it is: no re-discovery, no second assignment. Until then every
+// failed assignment asked the shared origin where to go and, when that moved the client, asked
+// for a server again at once: measured against a busy answer naming 1300 ms, the bootstrap
+// left 1 ms later and the second assignment 174 to 199 ms after the refusal.
+void testAnAnsweredRefusalIsNotAskedAgain() {
+  struct Refusal {
+    const char* body;
+    int status;
+    const char* code;
+    std::int64_t retryAfterMs;
+  };
+  for (const Refusal& refusal :
+       {Refusal{R"({"errors":[{"message":"The platform is busy. Try again shortly.","extensions":{"code":"PLATFORM_BUSY","retryable":true,"blame":"PLATFORM","retryAfterMs":1300}}]})",
+                200, "PLATFORM_BUSY", 1300},
+        // The API's busy answer is HTTP 503 with the same body.
+        Refusal{R"({"errors":[{"message":"The platform is busy. Try again shortly.","extensions":{"code":"PLATFORM_BUSY","retryable":true,"blame":"PLATFORM","retryAfterMs":1300}}]})",
+                503, "PLATFORM_BUSY", 1300},
+        Refusal{R"({"errors":[{"message":"No available servers found","extensions":{"code":"UNAVAILABLE"}}]})",
+                200, "UNAVAILABLE", 0},
+        // A refusal that arrives with a gateway's status is still the API's: it carries
+        // GraphQL errors.
+        Refusal{R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryable":true,"blame":"PLATFORM","retryAfterMs":700}}]})",
+                502, "PLATFORM_BUSY", 700},
+        // An answer without a code is still an answer: a status that is not a gateway's,
+        // and no server named.
+        Refusal{"<html>500 Internal Server Error</html>", 500, "", 0},
+        Refusal{R"({"data":{"serverWithLeastClients":null}})", 200, "", 0}}) {
+    auto http = std::make_shared<AssignmentHttp>();
+    http->refuseFirst = 5;
+    http->refusal = refusal.body;
+    http->refusalStatus = refusal.status;
+    // Re-discovery would move the client: the shared origin names another instance.
+    http->bootstrapNames = "https://ck-or-2.game.invalid";
+    GameSession told = startGameSession(appToken(), manualOptions(http));
+    CHECK(!told.ok());
+    CHECK(told.client->canRediscover());
+    CHECK_EQ(http->assignments, 1);
+    CHECK_EQ(http->bootstraps, 0);
+    CHECK_EQ(http->requests.size(), std::size_t{1});
+    CHECK_EQ(told.client->graphqlClient().endpoint(), std::string("https://ck-or-1.game.invalid/graphql"));
+    CHECK(told.failure.failed());
+    CHECK_EQ(told.failure.code, std::string(refusal.code));
+    CHECK_EQ(told.failure.retryAfterMs, refusal.retryAfterMs);
+    CHECK_EQ(told.connection->lastAssignmentFailure().retryAfterMs, refusal.retryAfterMs);
+  }
+
+  // With attempts left the next one waits what the API named, on the instance that named it.
+  auto waited = std::make_shared<AssignmentHttp>();
+  waited->refuseFirst = 1;
+  waited->refusal =
+      R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryable":true,"blame":"PLATFORM","retryAfterMs":1300}}]})";
+  waited->bootstrapNames = "https://ck-or-2.game.invalid";
+  GameSessionOptions patient = manualOptions(waited);
+  patient.connectAttempts = 2;
+  patient.connectRetryDelayMs = 1;
+  std::vector<std::int64_t> waits;
+  patient.sleep = [&waits](std::int64_t ms) { waits.push_back(ms); };
+  GameSession second = startGameSession(appToken(), std::move(patient));
+  CHECK(second.ok());
+  CHECK_EQ(waits.size(), std::size_t{1});
+  CHECK_EQ(waits.at(0), std::int64_t{1300});
+  CHECK_EQ(waited->assignments, 2);
+  CHECK_EQ(waited->bootstraps, 0);
+  CHECK_EQ(waited->requests.at(1).url, std::string("https://ck-or-1.game.invalid/graphql"));
+}
+
+// An assignment that got no answer (the instance's name no longer resolves, as on 2026-12-01)
+// still asks the shared origin where to go, and asks for a server once more when that moved
+// the client.
+void testAnUnansweredAssignmentRediscoversOnce() {
+  // connectTimeoutMs 0 returns once a server is assigned, so the requests counted are the
+  // assignment's own. (A move also asks the connection for a new assignment at its next
+  // housekeeping pass, as every move does; that one is not this path's.)
+  const auto assignedOnly = [](const std::shared_ptr<AssignmentHttp>& transport) {
+    GameSessionOptions options = manualOptions(transport);
+    options.connectTimeoutMs = 0;
+    return options;
+  };
+  auto http = std::make_shared<AssignmentHttp>();
+  http->unreachable = {"ck-or-1.game.invalid"};
+  http->bootstrapNames = "https://ck-or-2.game.invalid";
+  GameSession moved = startGameSession(appToken(), assignedOnly(http));
+  CHECK(moved.ok());
+  CHECK_EQ(http->assignments, 2);
+  CHECK_EQ(http->bootstraps, 1);
+  CHECK_EQ(http->requests.size(), std::size_t{3});
+  CHECK_EQ(http->requests.at(0).url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK_EQ(http->requests.at(1).url, std::string("https://ck.game.invalid/graphql"));
+  CHECK(http->requests.at(1).body.find("GameClientRediscover") != std::string::npos);
+  CHECK_EQ(http->requests.at(2).url, std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK(http->requests.at(2).body.find("ServerWithLeastClients") != std::string::npos);
+  CHECK_EQ(moved.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK(!moved.failure.failed());
+
+  // The instance it was sent to is gone too: one re-discovery and one retry, never a loop,
+  // and the caller is told what the transport said.
+  auto gone = std::make_shared<AssignmentHttp>();
+  gone->unreachable = {"ck-or-1.game.invalid", "ck-or-2.game.invalid"};
+  gone->bootstrapNames = "https://ck-or-2.game.invalid";
+  GameSession failed = startGameSession(appToken(), assignedOnly(gone));
+  CHECK(!failed.ok());
+  CHECK_EQ(gone->assignments, 2);
+  CHECK_EQ(gone->bootstraps, 1);
+  CHECK_EQ(gone->requests.size(), std::size_t{3});
+  CHECK(failed.failure.failed());
+  CHECK(failed.failure.code.empty());
+  CHECK_EQ(failed.failure.retryAfterMs, 0);
+  CHECK(failed.failure.message.find("Could not resolve hostname") != std::string::npos);
+
+  // A gateway's 502, 503 or 504 with no GraphQL errors is no answer from the Application
+  // API either (graphql::gotNoAnswer): the assignment asks where to go and retries once.
+  for (const int status : {502, 503, 504}) {
+    auto gateway = std::make_shared<AssignmentHttp>();
+    gateway->refuseFirst = 1;
+    gateway->refusal = "<html>" + std::to_string(status) + "</html>";
+    gateway->refusalStatus = status;
+    gateway->bootstrapNames = "https://ck-or-2.game.invalid";
+    GameSession through = startGameSession(appToken(), assignedOnly(gateway));
+    CHECK(through.ok());
+    CHECK_EQ(gateway->assignments, 2);
+    CHECK_EQ(gateway->bootstraps, 1);
+    CHECK_EQ(through.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  }
+
+  // A refusal after the move is an answer: it is returned, with the client where it moved.
+  auto refusedThere = std::make_shared<AssignmentHttp>();
+  refusedThere->unreachable = {"ck-or-1.game.invalid"};
+  refusedThere->bootstrapNames = "https://ck-or-2.game.invalid";
+  refusedThere->refuseFirst = 5;
+  refusedThere->refusal =
+      R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryable":true,"blame":"PLATFORM","retryAfterMs":900}}]})";
+  GameSession busyThere = startGameSession(appToken(), assignedOnly(refusedThere));
+  CHECK(!busyThere.ok());
+  CHECK_EQ(refusedThere->assignments, 2);
+  CHECK_EQ(refusedThere->bootstraps, 1);
+  CHECK(busyThere.failure.platformBusy());
+  CHECK_EQ(busyThere.failure.retryAfterMs, 900);
+  CHECK_EQ(busyThere.client->graphqlClient().endpoint(),
+           std::string("https://ck-or-2.game.invalid/graphql"));
+}
+
+// The request path counts unanswered requests as well (0.96.0, MC-42). When the assignment
+// is the one that reaches the count, the client has re-discovered and moved by the time
+// its outcome comes back: the retry goes there, and the shared origin is asked once.
+void testAnAssignmentThatReachesTheCountAsksOnce() {
+  auto http = std::make_shared<AssignmentHttp>();
+  http->unreachable = {"ck-or-1.game.invalid"};
+  http->bootstrapNames = "https://ck-or-2.game.invalid";
+  ClientConfig base;
+  base.transport = http;
+  auto client = std::make_shared<CrowdyClient>(gameClientConfig(appToken(), base));
+  CHECK(client->portal().adoptAppToken(appToken()).ok());
+  // No realtime connection yet, and the client knows its app from the token.
+  CHECK_EQ(client->activeAppId(), std::string("107209219611648"));
+  CHECK(!client->graphqlClient().requestOutcome("query Ping { ok }").ok());
+  CHECK(!client->graphqlClient().requestOutcome("query Ping { ok }").ok());
+  CHECK_EQ(http->bootstraps, 0);
+
+  replication::Config config;
+  config.manualPump = true;
+  config.sessionReadyWaitMs = 0;
+  config.appId = 107209219611648;
+  config.token = replicationTokenOf(appToken());
+  const auto connected = client->replication().connectWithStatus(config, {});
+  CHECK(connected.status.ok());
+  CHECK_EQ(http->bootstraps, 1);
+  CHECK_EQ(http->assignments, 2);
+  CHECK_EQ(http->requests.size(), std::size_t{5});
+  CHECK_EQ(http->requests.at(2).url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK(http->requests.at(3).body.find("GameClientRediscover") != std::string::npos);
+  CHECK_EQ(http->requests.at(4).url, std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+}
+
+// A connection kept past a move of its client re-discovers through the client that owns it
+// now. Until 0.96.0 the session provider's callback held the address of the client it was
+// made in, and a reassignment after a move called into the moved-from one.
+void testAMovedClientsConnectionRediscoversThroughIt() {
+  auto http = std::make_shared<AssignmentHttp>();
+  ClientConfig base;
+  base.transport = http;
+  CrowdyClient first(gameClientConfig(appToken(), base));
+  CHECK(first.portal().adoptAppToken(appToken()).ok());
+  replication::Config config;
+  config.manualPump = true;
+  config.sessionReadyWaitMs = 0;
+  config.appId = 107209219611648;
+  config.token = replicationTokenOf(appToken());
+  const auto connected = first.replication().connectWithStatus(config, {});
+  CHECK(connected.status.ok());
+  CHECK_EQ(http->assignments, 1);
+
+  CrowdyClient second(std::move(first));
+  http->unreachable = {"ck-or-1.game.invalid"};
+  http->bootstrapNames = "https://ck-or-2.game.invalid";
+  connected.connection->disconnect();
+  CHECK(connected.connection->connect().ok());
+  CHECK_EQ(http->bootstraps, 1);
+  CHECK_EQ(http->assignments, 3);
+  CHECK_EQ(second.graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(second.config().httpUrl, std::string("https://ck-or-2.game.invalid"));
+}
+
+// 0.96.0, Application API v2.95.1: a refresh answers the address to use from then on, and
+// every refresh path uses it. Here the two that belong to a realtime connection.
+void testAConnectionsRefreshFollowsTheAddressAndKeepsItsServer() {
+  // The connection's own refresh (the session provider): due at once, because the lead is
+  // longer than the token has left.
+  auto http = std::make_shared<AssignmentHttp>();
+  http->refreshNames = "https://ck-or-2.game.invalid";
+  GameSessionOptions options = manualOptions(http);
+  options.replication.refreshLeadMs = std::int64_t{20} * 365 * 24 * 3600 * 1000;
+  GameSession session = startGameSession(appToken(), std::move(options));
+  CHECK(session.ok());
+  for (int i = 0; i < 50 && http->refreshes == 0; ++i) session.connection->pump(10);
+  CHECK_EQ(http->refreshes, 1);
+  // The refresh went to the instance the client was on and named its realtime server.
+  const graphql::HttpRequest& refresh = http->requests.back();
+  CHECK_EQ(refresh.url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK(refresh.body.find("\"ip4\":\"127.0.0.1\"") != std::string::npos);
+  // Requests are on the address it answered, with the new token.
+  CHECK_EQ(session.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(session.client->getToken(), std::string(64, 'b'));
+  // The realtime session is not moved for it: the new token was authorized on the server
+  // the connection is on, and an API instance's address is not the realtime server's.
+  for (int i = 0; i < 5; ++i) session.connection->pump(5);
+  CHECK_EQ(http->assignments, 1);
+  CHECK_EQ(http->refreshes, 1);
+  CHECK(session.connection->state() == replication::ConnState::Connected);
+  CHECK_EQ(session.connection->assignmentSnapshot().ip4, std::string("127.0.0.1"));
+
+  // refreshGameplayToken(): the connection is quiesced, the token installed, the address
+  // used, and the reconnect's assignment is the first request at the new address.
+  auto lifecycle = std::make_shared<AssignmentHttp>();
+  lifecycle->refreshNames = "https://ck-or-2.game.invalid";
+  GameSession second = startGameSession(appToken(), manualOptions(lifecycle));
+  CHECK(second.ok());
+  CHECK_EQ(lifecycle->requests.size(), std::size_t{1});
+  const GameplayTokenRefreshResult rotated = second.client->refreshGameplayToken();
+  CHECK(rotated.ok());
+  CHECK(rotated.reconnected);
+  CHECK_EQ(lifecycle->requests.size(), std::size_t{3});
+  CHECK(lifecycle->requests.at(1).body.find("RefreshAppToken") != std::string::npos);
+  CHECK_EQ(lifecycle->requests.at(1).url, std::string("https://ck-or-1.game.invalid/graphql"));
+  CHECK(lifecycle->requests.at(2).body.find("ServerWithLeastClients") != std::string::npos);
+  CHECK_EQ(lifecycle->requests.at(2).url, std::string("https://ck-or-2.game.invalid/graphql"));
+  CHECK_EQ(bearer(lifecycle->requests.at(2)), "Bearer " + std::string(64, 'b'));
+  CHECK_EQ(second.client->graphqlClient().endpoint(), std::string("https://ck-or-2.game.invalid/graphql"));
+}
+
 }  // namespace
 
 int main() {
@@ -355,6 +659,11 @@ int main() {
   testStartsFromTheToken();
   testRefusesWhatIsNotAnAppToken();
   testAssignmentRetriesAndFailures();
+  testAnAnsweredRefusalIsNotAskedAgain();
+  testAnUnansweredAssignmentRediscoversOnce();
+  testAnAssignmentThatReachesTheCountAsksOnce();
+  testAMovedClientsConnectionRediscoversThroughIt();
+  testAConnectionsRefreshFollowsTheAddressAndKeepsItsServer();
   std::puts("game_session_test: ok");
   return 0;
 }

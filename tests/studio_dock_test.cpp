@@ -1269,12 +1269,15 @@ void testRunAppTokenRunner() {
   auto http = std::make_shared<ScriptedHttp>();
   Backend backend;
   std::string moveTo = "https://ck-va2.dev.crowdedkingdoms.com";
+  std::string moveWs;  // the WebSocket address the answer names; none when empty
   int redirects = 1;
   http->answer = [&](const Sent& sent) {
     if (redirects > 0 && sent.body["operationName"].asString() == "CrowdyStudioProject") {
       --redirects;
       return ok(R"({"errors":[{"message":"App 77 is served elsewhere","extensions":{"code":"WRONG_DATACENTER","appId":"77","appDatacenter":"va2","applicationApiUrl":")" +
-                moveTo + R"("}}],"data":null})");
+                moveTo + "\"" +
+                (moveWs.empty() ? std::string() : R"(,"applicationApiWsUrl":")" + moveWs + "\"") +
+                R"(}}],"data":null})");
     }
     return backend.answer(sent);
   };
@@ -1334,6 +1337,53 @@ void testRunAppTokenRunner() {
   CHECK(result && result->outcome == studio::CrowdyStudioRunOutcome::Refused);
   CHECK(result->error && result->error->code == "WRONG_DATACENTER");
   CHECK_EQ(http->sent.size(), 1u);
+
+  // The runner's handler asks the same function CrowdyClient's moves ask
+  // (graphql::whyNotMove), about the WebSocket address too. An answer whose API address
+  // is good and whose WebSocket address is not is refused whole: nothing is sent to the
+  // good address either. So is a host with a percent sign, which an HTTP stack may decode
+  // to another name than the one that was compared.
+  struct RefusedMove {
+    const char* what;
+    const char* http;
+    const char* ws;
+  };
+  const RefusedMove refusedMoves[] = {
+      {"a WebSocket address in another estate", "https://ck-va2.dev.crowdedkingdoms.com", "wss://ck.elsewhere.example"},
+      {"a ws address from https", "https://ck-va2.dev.crowdedkingdoms.com", "ws://ck-va2.dev.crowdedkingdoms.com"},
+      {"a WebSocket address with an encoded dot", "https://ck-va2.dev.crowdedkingdoms.com",
+       "wss://ck%2eelsewhere.example.dev.crowdedkingdoms.com"},
+      {"an encoded dot", "https://ck%2eelsewhere.example", ""},
+      {"an encoded label inside the estate", "https://ck%2dva2.dev.crowdedkingdoms.com", ""},
+      {"http from https", "http://ck-va2.dev.crowdedkingdoms.com", ""},
+  };
+  for (const RefusedMove& refusedMove : refusedMoves) {
+    moveTo = refusedMove.http;
+    moveWs = refusedMove.ws;
+    redirects = 1;
+    http->sent.clear();
+    auto held = client.createCrowdyStudioModRunner("app-token-5");
+    result.reset();
+    held->run(RunnerHarness::request(), [&](studio::CrowdyStudioRunResult done) { result = std::move(done); });
+    drain();
+    if (!result || result->outcome != studio::CrowdyStudioRunOutcome::Refused || http->sent.size() != 1u) {
+      std::fprintf(stderr, "the mod runner followed %s\n", refusedMove.what);
+      std::exit(1);
+    }
+    CHECK(result->error && result->error->code == "WRONG_DATACENTER");
+  }
+  // An answer whose two addresses are both on the estate is followed.
+  moveTo = "https://ck-va2.dev.crowdedkingdoms.com";
+  moveWs = "wss://ck-va2.dev.crowdedkingdoms.com";
+  redirects = 1;
+  http->sent.clear();
+  auto followed = client.createCrowdyStudioModRunner("app-token-6");
+  result.reset();
+  followed->run(RunnerHarness::request(), [&](studio::CrowdyStudioRunResult done) { result = std::move(done); });
+  drain();
+  CHECK(result && result->ok());
+  CHECK_EQ(http->sent.at(1).url, std::string("https://ck-va2.dev.crowdedkingdoms.com/graphql"));
+  moveWs.clear();
 
   // A runner on the client's own session has no token of its own to set.
   auto shared = client.createCrowdyStudioModRunner();

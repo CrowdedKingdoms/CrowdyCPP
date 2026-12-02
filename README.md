@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A client also uses the address its token refresh answers (Application API v2.95.1): when a refresh names another address than the one in use, the client's requests go there from the next request on, and an open subscription socket stays where it is. Every move on a server's word is held to one rule (`graphql::whyNotFollow`): the same estate, an IP address only to itself, and never from `https` to `http`. The HTTP transport follows no redirect, and a token refresh that gets no answer is sent again twice at most. `fleetSessions().list` answers an organization's open fleet sessions and an organization admin's `close` ends any of them, `voxels().count`, `remove`, and `removeUntilComplete` count and remove recorded voxel edits, and `managedPlayers().settings()` answers `fleetSessionsOpen` (Application API v2.95.0). A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.42.0. See [MIGRATION.md](MIGRATION.md).
+
 **v0.95.1: the libcurl WebSocket transport builds on Windows.** MSVC compiles it, and CMake keeps it when the configure-time `ws`/`wss` probe cannot start (vcpkg's debug `libcurl-d.dll` is not on `PATH`). Your code needs no change. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`. See [MIGRATION.md](MIGRATION.md).
 
 **v0.95.0: a player's connection checks what it receives, and Application API v2.90.0.** A player's `Connection` delivers only what the realtime server signed for its app, reassigns on `TOKEN_EXPIRED` only when it is verified, reports a refused keepalive once (`Handlers::notPresent`, for realtime servers v0.51.0), and returns from `disconnect()` whatever is arriving. Every app-token answer carries `userId`, so the token calls need Application API v2.90.0. `admin().managedPlayers().removeMany` deletes up to 100 players in one call, a fleet refresh names its server by an `ip4` or an `ip6`, and `exec().orgComputeCeiling` reads an organization's compute ceiling. The SDK waits 30 seconds at most on a server's `retryAfterMs`. Parity pinned to CrowdyJS 18.41.0. See [MIGRATION.md](MIGRATION.md).
@@ -570,7 +572,20 @@ Dependencies (all replaceable through interfaces):
 The wire and replication layers depend only on BSD/Winsock sockets and the
 `ICrypto` interface — no libcurl, no JSON.
 
-The default HTTP transport works with older supported libcurl releases. The
+The default HTTP transport works with older supported libcurl releases. Since
+0.96.0 it keeps up to 8 idle connections between calls, each with the names
+it resolved and its TLS sessions, and drops them when a call does not reach
+its address. A kept connection is used again for 30 seconds after its last
+call (libcurl 7.65.0 and later); after that the next call opens a new one,
+so the transport does not send on a connection the server is about to close
+for its age. A request waits 5 seconds for its connection by default
+(`ClientConfig::connectTimeoutMs`), apart from `ClientConfig::timeoutMs` for
+the whole request, so a call to an address where nothing answers fails as a
+timeout after that long and counts toward re-discovery; 0 sets no connect
+timeout. It follows no HTTP redirect: a request carries the player's
+token, and a 3xx is returned as the response it is. A transport you inject
+must not follow redirects either. A transport is one pool and one cookie jar: clients that share a
+transport through `ClientConfig::transport` share both. The
 optional default WebSocket backend requires libcurl 8.13+ because older
 releases do not provide the fragmented-message semantics it needs. CMake
 feature-detects that backend. It is left out when those APIs are missing, when
@@ -1576,6 +1591,40 @@ platform's
    `discoveryUrl` set so it can recover if that instance stops answering.
    `crowdy::startGameSession(token)` builds that client and its replication
    connection from any app token.
+4. A game client recovers by itself when its instance goes away (0.96.0).
+   After `ClientConfig::rediscoverAfterFailures` requests in a row with no
+   answer (3 by default), it asks `discoveryUrl` where its app is served and
+   moves there. A client with a realtime connection reads its app from the
+   connection. A client that only makes requests, such as a game server's
+   client for one player, needs `ClientConfig::appId`:
+   `crowdy::gameClientConfig(token, base)` sets `httpUrl`, `wsUrl`,
+   `discoveryUrl`, and `appId` from the app token. When the shared origin
+   names an address the client just failed to reach, the client uses the
+   shared origin itself. `rediscoverEndpoint(appId, unreachable)` does the
+   same on your word and returns a `RediscoverResult`.
+5. A game client uses the address its token refresh answers (0.96.0). From
+   Application API v2.95.1 an instance answers `refreshAppToken` with its own
+   address while it stays in service, and with another instance's address
+   when it is about to be removed. When the answer names another address than
+   the one in use, the client's requests go there from the next request on.
+   An open subscription socket stays where it is until its instance says it
+   is draining, and the realtime connection keeps its server. A client that
+   only makes requests therefore leaves an instance with its refresh, before
+   the instance is removed. `ClientConfig::followRefreshAddress = false`
+   keeps a client on the endpoint you configured.
+6. An address a server names is followed only when one rule allows it
+   (0.96.0, `graphql::whyNotFollow`): it is on the estate the client is on,
+   an IP address is followed only to itself, a client on `https` or `wss`
+   is never moved to `http` or `ws`, and a host with a percent sign or a
+   character outside ASCII is refused. A `WRONG_DATACENTER` answer, a
+   re-discovery, the fall back to the shared origin, and a refresh's address
+   all ask it, for the API address and the WebSocket address. The answer of
+   your own `ClientConfig::rediscover` callback is held to it too, as it was
+   held to the estate before.
+7. A token refresh that gets no answer is sent again (0.96.0, Application
+   API v2.95.0): twice at most, 0.5 and then 2 seconds later, with the token
+   still held, to the endpoint of the first send. A refusal is an answer and
+   is sent once.
 
 Persisting them keeps the same split. `FileTokenStore::sessionPath(dir, origin)`
 names the session file, `FileTokenStore::appPath(dir, appId)` the gameplay one:

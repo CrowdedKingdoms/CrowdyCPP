@@ -21,7 +21,8 @@ What changed since 0.97.0, and nothing else did:
   app token. A game server takes the pass from the answer the player's token came in, at sign-in and at each
   refresh, and shows it with `ExecConnection::vouch`. It no longer needs a `portal().playerPass()` call after a
   mint or a refresh. `portal().playerPass()` stays, for a server that was given a player's token without the
-  answer it came in. The field is null where hubs are not set up.
+  answer it came in. The field is null where hubs are not set up. A value that is not a string of 1 to 2,048
+  bytes is read as no pass, so `playerPass.has_value()` means there is a pass a hub server can read.
 - **The three documents are generated from `operations/`.** The published schema has carried Application API
   v2.96.0 since December 2, 2026, so the documents 0.97.0 wrote in its headers moved: `PlayerPass` is in
   `operations/portal/PlayerPass.graphql`, and `ExecCallAsPolicy` and `SetExecCallAsPolicy` are in

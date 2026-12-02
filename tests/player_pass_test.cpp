@@ -222,6 +222,22 @@ void testEveryTokenAnswerCarriesThePass() {
   const domains::AppTokenResponse absent =
       domains::AppTokenResponse::fromJson(graphql::Json::parse(std::string("{") + kTokenAnswer + "}"));
   CHECK(!absent.playerPass.has_value());
+  // A pass is a string a hub server can read. Anything else is no pass, so has_value()
+  // never says there is one that cannot be shown.
+  for (const char* notAPass : {"1", "{}", "[]", "true", R"("")"}) {
+    const domains::AppTokenResponse odd = domains::AppTokenResponse::fromJson(
+        graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":)" + notAPass + "}"));
+    CHECK(!odd.playerPass.has_value());
+  }
+  const std::string longest(domains::kExecPlayerPassMaxBytes, 'p');
+  CHECK(domains::AppTokenResponse::fromJson(
+            graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":")" + longest + R"("})"))
+            .playerPass.has_value());
+  CHECK(!domains::AppTokenResponse::fromJson(
+             graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":")" + longest + R"(p"})"))
+             .playerPass.has_value());
+  CHECK(domains::PlayerPass::fromJson(graphql::Json::parse(R"({"pass":7,"expiresAt":7})")).pass.empty());
+  CHECK(domains::PlayerPass::fromJson(graphql::Json::parse(R"({"pass":7,"expiresAt":7})")).expiresAt.empty());
 }
 
 void testTheCallAsPolicy() {

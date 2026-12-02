@@ -101,6 +101,23 @@ inline bool isAppPaused(const std::optional<AppRuntimeGate>& gate) {
   return gate.has_value() && gate->status != "ACTIVE";
 }
 
+namespace detail {
+
+/// The longest pass a hub server reads (ExecConnection::vouch refuses a longer one).
+inline constexpr std::size_t kPassMaxBytes = 2048;
+
+/// A pass as an answer carried it, or absent. A pass is a string of 1 to kPassMaxBytes
+/// bytes: null, a missing field, a value of another type, an empty string and a longer one
+/// are all "no pass", so `has_value()` never says there is a pass that cannot be shown.
+inline NullableString passOrAbsent(const graphql::Json& value) {
+  if (!value.ok() || !value.isString()) return {};
+  std::string pass = value.asString();
+  if (pass.empty() || pass.size() > kPassMaxBytes) return {};
+  return NullableString(std::move(pass));
+}
+
+}  // namespace detail
+
 /// Result of portal.mintAppToken / exchangeCode / refresh.
 struct AppTokenResponse {
   std::string token;        ///< 64-char app-scoped token (also the UDP HMAC key)
@@ -178,7 +195,7 @@ struct AppTokenResponse {
       r.authorizedServerIp4 = srv["ip4"].asString();
       r.authorizedServerClientPort = static_cast<int>(srv["clientPort"].asInt64());
     }
-    r.playerPass = NullableString::fromJson(j["playerPass"]);
+    r.playerPass = detail::passOrAbsent(j["playerPass"]);
     return r;
   }
 };
@@ -200,8 +217,8 @@ struct PlayerPass {
 
   static PlayerPass fromJson(const graphql::Json& j) {
     PlayerPass r;
-    r.pass = j["pass"].asString();
-    r.expiresAt = j["expiresAt"].asString();
+    r.pass = detail::passOrAbsent(j["pass"]).valueOrEmpty();
+    if (j["expiresAt"].isString()) r.expiresAt = j["expiresAt"].asString();
     return r;
   }
 };

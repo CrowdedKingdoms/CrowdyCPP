@@ -10,6 +10,7 @@
 
 #include "crowdy/core/result.hpp"
 #include "crowdy/domains/domain_base.hpp"
+#include "crowdy/domains/types.hpp"
 #include "crowdy/graphql/dispatcher.hpp"
 #include "crowdy/generated/enums.hpp"
 #include "crowdy/generated/operations.hpp"
@@ -118,6 +119,7 @@ inline constexpr std::string_view kExecPassInvalidCode = "PASS_INVALID";
 /// The longest pass a gateway decodes, in bytes. A host ends the session of a vouch whose
 /// pass is longer, so ExecConnection::vouch refuses one without sending it.
 inline constexpr std::size_t kExecPlayerPassMaxBytes = 2048;
+static_assert(kExecPlayerPassMaxBytes == detail::kPassMaxBytes, "one bound for a pass, where it is read and where it is shown");
 
 /// Where a player connects, and the connect token for it (about a minute).
 struct ExecEndpoint {

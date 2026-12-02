@@ -170,7 +170,7 @@ target_link_libraries(voxel_edits_test PRIVATE crowdy)
 add_test(NAME voxel_edits_test COMMAND voxel_edits_test)
 
 # The player pass on the Application API's side (0.97.0, Application API v2.96.0): the
-# pass query, the call-as policy, and the token answers that do not select the pass yet.
+# pass query, the call-as policy, and since 0.97.1 the pass in every token answer.
 add_executable(player_pass_test player_pass_test.cpp)
 target_link_libraries(player_pass_test PRIVATE crowdy)
 add_test(NAME player_pass_test COMMAND player_pass_test)

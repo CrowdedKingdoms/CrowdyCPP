@@ -6,11 +6,12 @@
 // game server shows it on its hub connection (ExecConnection::vouch, exec_test), and an app
 // that requires a pass then accepts the hub calls the server makes for that player.
 //
-// The three documents are written in the headers until the published schema this SDK
-// generates from carries Application API v2.96.0. The calls that answer an app token do NOT
-// select `playerPass` in this release: an Application API before v2.96.0 refuses a
-// selection it does not know, which would fail every sign-in and refresh there.
+// Since 0.97.1 (CrowdyJS 18.43.0) every call that answers an app token selects `playerPass`,
+// so those calls need Application API v2.96.0, and the three documents 0.97.0 wrote in its
+// headers are generated from operations/. Each is byte for byte what 0.97.0 sent.
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "crowdy/domains/exec.hpp"
 #include "crowdy/domains/portal.hpp"
 #include "crowdy/domains/types.hpp"
+#include "crowdy/generated/operations.hpp"
 #include "crowdy/graphql/errors.hpp"
 #include "crowdy/graphql/graphql_client.hpp"
 #include "crowdy/graphql/http.hpp"
@@ -62,9 +64,12 @@ std::string bearerOf(const graphql::HttpRequest& request) {
 const char* const kTokenAnswer =
     R"("token":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","gameTokenId":"7","userId":"42","appId":"91497510948352","expiresAt":"2099-01-01T00:00:00.000Z","applicationApiUrl":"https://ck-va-1.game.invalid","applicationApiWsUrl":null,"discoveryUrl":"https://ck.game.invalid","launchUrl":null,"runtimeGate":null)";
 
-void testTheHeaderDocuments() {
-  // The documents as they are sent, until operations/ carries them. A selection is what an
-  // Application API refuses when it does not know a field, so each is held to the letter.
+void testTheDocumentsAreTheGeneratedOnes() {
+  // Under the names 0.97.0 gave them, they are the generated constants now...
+  CHECK_EQ(domains::PortalAPI::kPlayerPassDocument, gen::portal::kPlayerPassDocument);
+  CHECK_EQ(domains::ExecAPI::kExecCallAsPolicyDocument, gen::exec::kExecCallAsPolicyIsolatedDocument);
+  CHECK_EQ(domains::ExecAPI::kSetExecCallAsPolicyDocument, gen::exec::kSetExecCallAsPolicyIsolatedDocument);
+  // ...and to the letter what 0.97.0 sent, so nothing changed on the wire when they moved.
   CHECK_EQ(domains::PortalAPI::kPlayerPassDocument,
            std::string_view("query PlayerPass {\n  playerPass {\n    pass\n    expiresAt\n  }\n}"));
   CHECK_EQ(domains::ExecAPI::kExecCallAsPolicyDocument,
@@ -109,6 +114,20 @@ void testPlayerPassAsksWithThePlayersToken() {
               out.errors.front().code == "ORG_TOKEN_NOT_ALLOWED" && answer.pass.empty();
   });
   CHECK(refused);
+  // A session token is refused APP_TOKEN_REQUIRED, read with graphql::appTokenRequiredOf
+  // (0.97.1, CrowdyJS's appTokenRequiredOf). The org token's refusal is not that one.
+  rig.http->replies = {
+      R"({"errors":[{"message":"Send the player's app token.","extensions":{"code":"APP_TOKEN_REQUIRED"}}]})"};
+  bool wrongToken = false;
+  rig.portal.playerPassAsync([&](graphql::GraphQLOutcome out, domains::PlayerPass) {
+    wrongToken = !out.ok() && graphql::appTokenRequiredOf(out.errors);
+  });
+  CHECK(wrongToken);
+  CHECK_EQ(graphql::kAppTokenRequiredCode, std::string_view("APP_TOKEN_REQUIRED"));
+  graphql::GraphQLErrorDetail other;
+  other.code = "ORG_TOKEN_NOT_ALLOWED";
+  CHECK(!graphql::appTokenRequiredOf({other}));
+  CHECK(!graphql::appTokenRequiredOf({}));
 #ifndef CROWDY_NO_EXCEPTIONS
   rig.http->replies = {
       R"({"errors":[{"message":"Send the player's app token.","extensions":{"code":"APP_TOKEN_REQUIRED"}}]})"};
@@ -122,34 +141,103 @@ void testPlayerPassAsksWithThePlayersToken() {
 #endif
 }
 
-void testTheTokenAnswersDoNotSelectThePassYet() {
-  // An Application API before v2.96.0 refuses a selection it does not know. Production ran
-  // v2.95.1 when this was written, so selecting `playerPass` in a token answer would have
-  // failed every mint and refresh there. A server gets its pass from playerPass().
+void testEveryTokenAnswerCarriesThePass() {
+  // 0.97.1, as CrowdyJS 18.43.0: every call that answers an app token selects `playerPass`,
+  // between `launchUrl` and `runtimeGate`, and AppTokenResponse::playerPass is filled. So
+  // those calls need Application API v2.96.0 from 0.97.1 on: an earlier one refuses the
+  // selection. 0.97.0 did not select it.
+  const std::string pass = "aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl";
+  const std::string answer = std::string(kTokenAnswer) + R"(,"playerPass":")" + pass + "\"";
+  const auto reply = [&](const char* root, const std::string& fields) {
+    return std::string(R"({"data":{")") + root + R"(":{)" + fields + "}}}";
+  };
+  const auto selects = [](const graphql::HttpRequest& request) {
+    const std::string query = bodyOf(request)["query"].asString();
+    // Once, and where CrowdyJS's APP_TOKEN_FIELDS has it (the generated Minecraft
+    // document writes one field to a line).
+    const std::size_t at = query.find("playerPass");
+    if (at == std::string::npos || query.find("playerPass", at + 1) != std::string::npos) return false;
+    const std::size_t launch = query.find("launchUrl");
+    const std::size_t gate = query.find("runtimeGate");
+    return launch != std::string::npos && gate != std::string::npos && launch < at && at < gate;
+  };
+
   Rig rig;
   rig.auth->setToken(kAppToken);
-  rig.http->replies = {std::string(R"({"data":{"mintAppToken":{)") + kTokenAnswer + "}}}",
-                       std::string(R"({"data":{"refreshAppToken":{)") + kTokenAnswer + "}}}"};
-  const domains::AppTokenResponse minted = rig.portal.mintAppToken("91497510948352");
-  CHECK_EQ(minted.userId, std::string("42"));
-  CHECK(!minted.playerPass.has_value());
-  const domains::AppTokenResponse refreshed = rig.portal.refresh(false);
-  CHECK(!refreshed.playerPass.has_value());
-  CHECK_EQ(rig.http->requests.size(), std::size_t{2});
-  for (const graphql::HttpRequest& request : rig.http->requests) {
-    CHECK(bodyOf(request)["query"].asString().find("playerPass") == std::string::npos);
+  rig.http->replies = {reply("mintAppToken", answer),
+                       reply("exchangePortalCode", answer),
+                       reply("refreshAppToken", answer),
+                       reply("refreshAppToken",
+                             answer + R"(,"authorizedServer":{"ip4":"127.0.0.1","clientPort":39001})"),
+                       reply("exchangeManagedPlayerAssertion", answer),
+                       reply("signInWithMinecraft", answer)};
+  std::vector<domains::AppTokenResponse> answers;
+  answers.push_back(rig.portal.mintAppToken("91497510948352"));
+  answers.push_back(rig.portal.exchangeCode("the-code", "the-verifier"));
+  answers.push_back(rig.portal.refresh(false));
+  answers.push_back(rig.portal.refresh("127.0.0.1", 39001, false));
+  answers.push_back(rig.portal.exchangeManagedPlayerAssertion("91497510948352", "an-assertion"));
+  domains::MinecraftSignInParams minecraft;
+  minecraft.appId = "91497510948352";
+  minecraft.username = "Steve";
+  minecraft.serverId = "0123456789abcdef";
+  answers.push_back(rig.portal.signInWithMinecraft(minecraft));
+  CHECK_EQ(rig.http->requests.size(), std::size_t{6});
+  for (std::size_t i = 0; i < answers.size(); ++i) {
+    if (!answers[i].playerPass.has_value() || answers[i].playerPass.valueOrEmpty() != pass ||
+        !selects(rig.http->requests.at(i))) {
+      std::fprintf(stderr, "token answer %zu does not carry the pass: %s\n", i,
+                   bodyOf(rig.http->requests.at(i))["query"].asString().c_str());
+      std::exit(1);
+    }
+    CHECK_EQ(answers[i].userId, std::string("42"));
   }
-  CHECK(std::string(domains::kRefreshWithoutServer).find("playerPass") == std::string::npos);
-  CHECK(std::string(domains::kRefreshWithServer).find("playerPass") == std::string::npos);
+  CHECK(answers.at(3).hasAuthorizedServer());
 
-  // The field is read when an answer carries it, and null is null (a tier with no hubs).
-  const domains::AppTokenResponse with = domains::AppTokenResponse::fromJson(
-      graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":"aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl"})"));
-  CHECK(with.playerPass.has_value());
-  CHECK_EQ(with.playerPass.valueOrEmpty(), std::string("aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl"));
+  // The async twins send the same selections.
+  rig.http->replies = {reply("mintAppToken", answer), reply("exchangePortalCode", answer),
+                       reply("refreshAppToken", answer), reply("exchangeManagedPlayerAssertion", answer),
+                       reply("signInWithMinecraft", answer)};
+  const std::size_t before = rig.http->requests.size();
+  int filled = 0;
+  const auto count = [&](graphql::GraphQLOutcome out, domains::AppTokenResponse token) {
+    if (out.ok() && token.playerPass.valueOrEmpty() == pass) ++filled;
+  };
+  rig.portal.mintAppTokenAsync("91497510948352", count);
+  rig.portal.exchangeCodeAsync("the-code", "the-verifier", count);
+  rig.portal.refreshAsync(count, false);
+  rig.portal.exchangeManagedPlayerAssertionAsync("91497510948352", "an-assertion", count);
+  rig.portal.signInWithMinecraftAsync(minecraft, count);
+  CHECK_EQ(filled, 5);
+  CHECK_EQ(rig.http->requests.size(), before + 5);
+  for (std::size_t i = before; i < rig.http->requests.size(); ++i) CHECK(selects(rig.http->requests.at(i)));
+  CHECK(std::string(domains::kRefreshWithoutServer).find("launchUrl playerPass runtimeGate") != std::string::npos);
+  CHECK(std::string(domains::kRefreshWithServer).find("launchUrl playerPass runtimeGate") != std::string::npos);
+  CHECK(domains::PortalAPI::kAppTokenFields.find("launchUrl playerPass runtimeGate") != std::string_view::npos);
+
+  // Null is null (a tier where hubs are not set up), and so is an answer without the field.
   const domains::AppTokenResponse none = domains::AppTokenResponse::fromJson(
       graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":null})"));
   CHECK(!none.playerPass.has_value());
+  const domains::AppTokenResponse absent =
+      domains::AppTokenResponse::fromJson(graphql::Json::parse(std::string("{") + kTokenAnswer + "}"));
+  CHECK(!absent.playerPass.has_value());
+  // A pass is a string a hub server can read. Anything else is no pass, so has_value()
+  // never says there is one that cannot be shown.
+  for (const char* notAPass : {"1", "{}", "[]", "true", R"("")"}) {
+    const domains::AppTokenResponse odd = domains::AppTokenResponse::fromJson(
+        graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":)" + notAPass + "}"));
+    CHECK(!odd.playerPass.has_value());
+  }
+  const std::string longest(domains::kExecPlayerPassMaxBytes, 'p');
+  CHECK(domains::AppTokenResponse::fromJson(
+            graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":")" + longest + R"("})"))
+            .playerPass.has_value());
+  CHECK(!domains::AppTokenResponse::fromJson(
+             graphql::Json::parse(std::string("{") + kTokenAnswer + R"(,"playerPass":")" + longest + R"(p"})"))
+             .playerPass.has_value());
+  CHECK(domains::PlayerPass::fromJson(graphql::Json::parse(R"({"pass":7,"expiresAt":7})")).pass.empty());
+  CHECK(domains::PlayerPass::fromJson(graphql::Json::parse(R"({"pass":7,"expiresAt":7})")).expiresAt.empty());
 }
 
 void testTheCallAsPolicy() {
@@ -206,9 +294,9 @@ void testTheCallAsPolicy() {
 }  // namespace
 
 int main() {
-  testTheHeaderDocuments();
+  testTheDocumentsAreTheGeneratedOnes();
   testPlayerPassAsksWithThePlayersToken();
-  testTheTokenAnswersDoNotSelectThePassYet();
+  testEveryTokenAnswerCarriesThePass();
   testTheCallAsPolicy();
   std::puts("player_pass_test OK");
   return 0;

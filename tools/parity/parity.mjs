@@ -1984,6 +1984,57 @@ const CROSS_CUTTING_BEHAVIORS = {
       'domains::FleetSessionListing, what fleetSessions().list answers for each open session; close() says an organization admin\'s session may end any of the organization\'s sessions (0.96.0, Application API v2.95.0)',
     ),
   },
+  // CrowdyJS 18.43.0 / CrowdyCPP 0.97.0 and 0.97.1: the player pass (cks-minecraft-mod MC-35;
+  // Application API v2.96.0, ck-exec 0.27.0). What of it sits outside the class scan.
+  'exec-pass-refusals': {
+    path: 'src/domains/exec.ts',
+    markers: [
+      "export const EXEC_PASS_REQUIRED = 'PASS_REQUIRED';",
+      "export const EXEC_PASS_INVALID = 'PASS_INVALID';",
+      'export const EXEC_PASS_MAX_BYTES = 2_048;',
+      'readonly passRequired: boolean;',
+      'readonly passInvalid: boolean;',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kExecPassRequiredCode, kExecPassInvalidCode and kExecPlayerPassMaxBytes (2,048), and ExecReply::passRequired() / passInvalid() where CrowdyJS has them on CrowdyExecError: a Denied reply whose message starts with the code and a colon (0.97.0)',
+    ),
+  },
+  'exec-vouch-frame-and-result': {
+    path: 'src/domains/exec.ts',
+    markers: [
+      "      kind: 'vouch';",
+      'export type ExecVouchResult = { ok: true } | { ok: false; error: CrowdyExecError };',
+      '   * - **The SDK never vouches by itself. You call this.** A host before ck-exec 0.27.0 ends',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'exec_wire::ClientFrame::Kind::Vouch (client frame 0x06, held to ck-exec\'s client-frames.json), and ExecConnection::vouch reports the gateway\'s ExecReply to its callback where CrowdyJS resolves an ExecVouchResult; explicit in both, never sent by the SDK itself. Here a vouch caught by a lost connection is not sent again, and a pass that is empty or longer than the bound answers Denied PASS_INVALID with nothing sent, where CrowdyJS throws a TypeError or a RangeError (0.97.0)',
+    ),
+  },
+  'player-pass-in-token-answers': {
+    path: 'src/domains/portal.ts',
+    markers: [
+      "  'token gameTokenId userId appId expiresAt applicationApiUrl applicationApiWsUrl gameApiUrl: applicationApiUrl gameApiWsUrl: applicationApiWsUrl discoveryUrl launchUrl playerPass runtimeGate { status reason }';",
+      '  playerPass?: string | null;',
+      'export interface PlayerPass {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'AppTokenResponse::playerPass (a NullableString) is selected by every call that answers an app token since 0.97.1, between launchUrl and runtimeGate as CrowdyJS\'s APP_TOKEN_FIELDS has it (tests/parity/app-token-fields.test.mjs holds the eight selections of portal.hpp to it, and operations/portal/Minecraft.graphql carries the ninth), so those calls need Application API v2.96.0; domains::PlayerPass { pass, expiresAt } is what portal().playerPass() answers (0.97.0)',
+    ),
+  },
+  'app-token-required-reader': {
+    path: 'src/errors.ts',
+    markers: [
+      "export const APP_TOKEN_REQUIRED_CODE = 'APP_TOKEN_REQUIRED';",
+      'export function appTokenRequiredOf(value: unknown): boolean {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::kAppTokenRequiredCode and graphql::appTokenRequiredOf in crowdy/graphql/errors.hpp: portal().playerPass() called with a session token (0.97.1)',
+    ),
+  },
 };
 
 const STRICT_NATIVE_SURFACE_GAPS = [];
@@ -2006,78 +2057,14 @@ const NATIVE_FIRST_SURFACES = {
   // CROSS_CUTTING_EXPORT_MODULES, and the `request-path-*`, `refresh-*` and `got-no-answer`
   // entries of CROSS_CUTTING_BEHAVIORS hold the rest.
   //
-  // 2026-12-02, CrowdyCPP 0.97.0: the player pass (cks-minecraft-mod MC-35; Application API
-  // v2.96.0, ck-exec 0.27.0). CrowdyJS 18.43.0 was being built when this was written and
-  // the pin is 18.42.0, which carries none of it. Each entry goes stale when the pinned
-  // CrowdyJS names the surface: delete it then, let the class scan list the methods
-  // (ExecConnection.vouch, PortalAPI.playerPass, ExecAPI's two policy calls), and pin what
-  // is left in CROSS_CUTTING_BEHAVIORS (the reply helpers, the frame, and whether the token
-  // answers select `playerPass`). AGENTS.md, "The pin pass for CrowdyJS 18.43.0".
-  'exec-vouch': {
-    native: [
-      {
-        path: 'include/crowdy/domains/exec.hpp',
-        markers: [
-          'enum class Kind { Call, Subscribe, Unsubscribe, Ping, CallAs, Vouch };',
-          'void vouch(std::uint64_t player, std::string pass, ExecReplyCallback done, long timeoutMs = 0);',
-          'bool passRequired() const;',
-          'bool passInvalid() const;',
-          'inline constexpr std::string_view kExecPassRequiredCode = "PASS_REQUIRED";',
-          'inline constexpr std::string_view kExecPassInvalidCode = "PASS_INVALID";',
-          'inline constexpr std::size_t kExecPlayerPassMaxBytes = 2048;',
-        ],
-      },
-    ],
-    crowdyjs: {
-      path: 'src/domains/exec.ts',
-      absent: ['vouch(', 'PASS_REQUIRED', 'PASS_INVALID', 'passRequired', 'passInvalid'],
-    },
-    note:
-      'a server shows a player\'s pass on its hub connection (0.97.0, ck-exec 0.27.0): ExecConnection::vouch(player, pass, done) sends client frame 0x06 (rid:u32 player:u64 pass:str16, held to ck-exec\'s client-frames.json) and reports the reply; it is explicit, never sent by the SDK itself, and not sent again after a lost connection, because a host before ck-exec 0.27.0 ends the session that sends the frame. ExecReply::passRequired() and passInvalid() read a Denied reply whose message starts PASS_REQUIRED: or PASS_INVALID: (kExecPassRequiredCode, kExecPassInvalidCode); a pass that is empty or longer than kExecPlayerPassMaxBytes (2,048) is refused without being sent',
-  },
-  'player-pass-query': {
-    native: [
-      {
-        path: 'include/crowdy/domains/portal.hpp',
-        markers: [
-          'static constexpr std::string_view kPlayerPassDocument =',
-          'PlayerPass playerPass() const {',
-          'void playerPassAsync(std::function<void(graphql::GraphQLOutcome, PlayerPass)> cb) const {',
-        ],
-      },
-      {
-        path: 'include/crowdy/domains/types.hpp',
-        markers: ['struct PlayerPass {', 'NullableString playerPass;'],
-      },
-    ],
-    crowdyjs: {
-      path: 'src/domains/portal.ts',
-      absent: ['playerPass', 'PlayerPass'],
-    },
-    note:
-      'a pass for the app token the client holds (0.97.0, Application API v2.96.0): portal().playerPass() and playerPassAsync answer domains::PlayerPass { pass, expiresAt } from a document written in the header (PortalAPI::kPlayerPassDocument), since the published schema does not carry the field yet. AppTokenResponse::playerPass is read when an answer carries it, and the calls that answer an app token do not select it in this release: an Application API before v2.96.0 refuses the selection, so a server asks for its pass after a mint and after each refresh',
-  },
-  'exec-call-as-policy': {
-    native: [
-      {
-        path: 'include/crowdy/domains/exec.hpp',
-        markers: [
-          'static constexpr std::string_view kExecCallAsPolicyDocument =',
-          'static constexpr std::string_view kSetExecCallAsPolicyDocument =',
-          'graphql::Json callAsPolicy(std::string appId) const;',
-          'void callAsPolicyAsync(std::string appId, graphql::GraphQLCallback done) const;',
-          'graphql::Json setCallAsPolicy(std::string appId, bool requiresPass) const;',
-          'void setCallAsPolicyAsync(std::string appId, bool requiresPass, graphql::GraphQLCallback done) const;',
-        ],
-      },
-    ],
-    crowdyjs: {
-      path: 'src/domains/exec.ts',
-      absent: ['CallAsPolicy', 'callAsPolicy'],
-    },
-    note:
-      'whether an app\'s hub calls for a player need that player\'s pass (0.97.0, Application API v2.96.0 and ck-exec 0.27.0): exec().callAsPolicy(appId) and setCallAsPolicy(appId, requiresPass), with Async twins, from documents written in the header (ExecAPI::kExecCallAsPolicyDocument, kSetExecCallAsPolicyDocument); a person\'s session with manage_apps, and turning it on is refused FEATURE_DISABLED where the hub servers do not check passes yet',
-  },
+  // `exec-vouch`, `player-pass-query` and `exec-call-as-policy` were here for 0.97.0, the day
+  // this SDK carried the player pass before the pinned CrowdyJS did (2026-12-02). CrowdyJS
+  // 18.43.0 carries it, so they went stale at the re-pin, and at 0.97.0's promotion to test,
+  // which re-pins to the tier's CrowdyJS. 0.97.1 removed them: the class scan lists
+  // ExecConnection.vouch, PortalAPI.playerPass and ExecAPI's two policy calls, and the
+  // `player-pass-*` and `exec-pass-*` entries of CROSS_CUTTING_BEHAVIORS hold the rest. A
+  // release that carries a native-first entry stays on dev once the tier's CrowdyJS has the
+  // surface, exactly as one that carries a dated SCHEMA_BASELINE group does.
 };
 
 if (!existsSync(join(crowdyjsPath, 'schema.gql'))) {

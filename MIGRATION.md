@@ -10,8 +10,10 @@ below. What it needs from the platform:
   release makes a repeated token refresh safe, which the refresh resend relies on.
 - Application API v2.95.0 for `admin().managedPlayers().settings()`, which now selects `fleetSessionsOpen`. An
   earlier Application API refuses the selection. This is the one call whose requirement rose.
-- Application API v2.95.1 for the rule that a client uses the address its token refresh answers. The rule is
-  harmless with an earlier Application API.
+- Application API v2.95.1 for the rule that a client uses the address its token refresh answers. An earlier
+  Application API answers a refresh with the instance that has the fewest realtime connections. Each such
+  address serves the app, but clients that only make requests are not in that count, so they can all be sent to
+  one instance: set `ClientConfig::followRefreshAddress = false` on such clients against it.
 - Nothing newer for the rest: re-discovery from the request path, the rule for a server-named address, the kept
   connections, and no redirects work with any Application API this SDK supported before.
 

@@ -1253,11 +1253,16 @@ It is not a few lines that are clearly right:
 
 ## The player pass (0.97.0, cks-minecraft-mod MC-35)
 
-The contract is `worktrees/mc-round-10/MC35-SPEC.md` (section 8 has the as-built wire and
+The contract is `SPEC-2026-12-02-player-pass.md` in the workspace's project records (section 8 has the as-built wire and
 schema facts) and cks-game-api's `docs/PLAYER-PASS.md`. When 0.97.0 was written
 (2026-12-02) Application API v2.96.0 was tagged on dev and deployed nowhere, ck-exec
 0.27.0 was an open pull request, and CrowdyJS 18.43.0 was being built. **Nothing here has
-run against a tier.**
+run against a tier**, though both are on dev and test since that day and CrowdyJS 18.43.0
+made the same calls live on dev. **0.97.0 stays on dev** (`dev/v0.97.0`): its promotion to
+test was refused on 2026-12-02 (`parity:repin`, `stale=3`), because `promote.mjs` re-pins
+to the tier's CrowdyJS, which was 18.43.0 by then, and the three native-first entries are
+stale against it. It leaves dev as 0.97.1, after the published schema has v2.96.0
+(open issue OI-2026-12-02-002). CrowdyPy 0.43.0 waits for that release.
 
 - **`ExecConnection::vouch` is explicit, and nothing in the SDK may send frame 0x06 by
   itself.** A host before ck-exec 0.27.0 ends a session that sends a frame it does not

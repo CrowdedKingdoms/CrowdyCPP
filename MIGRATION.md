@@ -1,5 +1,33 @@
 # CrowdyCPP migration notes
 
+## 0.96.1 The documents of 0.96.0 come from the published schema
+
+Everything 0.96.0 changed, with the platform releases 0.96.0 needs; pinned to CrowdyJS 18.42.0. Your code needs
+no change from 0.96.0: no call or type changed. The headers this SDK generates changed, which is why the release
+has a number of its own. 0.95.1 and 0.96.0 did not leave dev. On test and prod this is the first release after
+0.95.0, so read the notes for 0.96.0 and 0.95.1 below for what changes. Application API v2.95.1 has been on dev,
+test, and prod since December 2, 2026.
+
+- **The four documents are generated from `operations/`.** The published schema has carried what Application
+  API v2.95.0 added since December 2, 2026, so the documents 0.96.0 wrote in its headers moved. `FleetSessions`
+  is in `operations/fleetSessions/FleetSessions.graphql` (`gen::fleetSessions` in
+  `crowdy/generated/operations.hpp`), `VoxelUpdateCount` and `DeleteVoxelUpdates` are in `operations/voxels/`
+  (`gen::voxels`), and the settings query in `operations/managedPlayers/ManagedPlayers.graphql` selects
+  `fleetSessionsOpen` (`gen::managedPlayers`). Each generated document is byte for byte the one 0.96.0 sent.
+  `FleetSessionsAPI::kFleetSessionsDocument`, `VoxelsAPI::kVoxelUpdateCountDocument`,
+  `VoxelsAPI::kDeleteVoxelUpdatesDocument`, and `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument` keep
+  their names and values.
+- **`schema.gql` is the published schema of December 2, 2026.** Beyond 0.96.0's snapshot it has the root fields
+  `fleetSessions`, `voxelUpdateCount`, and `deleteVoxelUpdates`, their inputs and answers, and
+  `OrgManagedPlayerSettings.fleetSessionsOpen`. It matches the schema of the pinned CrowdyJS, and the parity
+  matrix lists no schema difference.
+- **A hub gateway whose host has a percent sign or a character outside ASCII is not dialed.** This is the one
+  change in behaviour. `execGatewayRefusal`, which decides where `exec().connect` sends a connect token, compares
+  the gateway's host as it is written, and a WebSocket stack may decode `%2e` to a dot or convert such a name
+  before it dials. It now refuses such a host or port, on the platform's estate as well, as
+  `graphql::whyNotFollow` has since 0.96.0. Both ask `graphql::whyHostNotPlain(url)`, which is new. No gateway
+  the platform names has such a host.
+
 ## 0.96.0 A client whose requests get no answer finds another address, and connections are kept
 
 Pinned to CrowdyJS 18.42.0 (`dev/v18.42.0`), which carries the same changes with the two differences named

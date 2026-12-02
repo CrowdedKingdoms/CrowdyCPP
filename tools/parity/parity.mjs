@@ -83,46 +83,14 @@ const SCHEMA_BASELINE = {
   // the promotion to test. 0.94.1 synced the snapshot and removed it. A dated group written
   // because the published SDL trails is checked against the SDL again before a promotion.
 
-  // 2026-12-01, CrowdyCPP 0.96.0, the pin at CrowdyJS 18.42.0. CrowdyJS copies the
-  // Application API's dev schema (v2.95.1). This snapshot is the published SDL, which the
-  // docs site serves at v2.91.0 and which does not carry what v2.95.0 added: the open
-  // fleet sessions and the removal of recorded voxel edits. Every root field below is
-  // implemented here from a document written in a header (the root scan reads those), so
-  // each difference is covered. THE SCHEMA SYNC THAT BRINGS v2.95 TURNS EVERY ENTRY STALE
-  // AND THE GATE SAYS SO: delete this group then, and move the four documents to
-  // operations/ (AGENTS.md, "What to do when the published schema has v2.95"). Run
-  // `npm run schema:drift` before a release and before a promotion while it stands.
-  ...classifySchema(
-    [
-      'type:Mutation.deleteVoxelUpdates',
-      'type:Query.fleetSessions',
-      'type:Query.voxelUpdateCount',
-    ],
-    CATEGORY.COVERED,
-    'the open fleet sessions and the count and removal of recorded voxel edits (Application API v2.95.0), implemented in fleetSessions().list and voxels().count / remove / removeUntilComplete from documents written in the headers (FleetSessionsAPI::kFleetSessionsDocument, VoxelsAPI::kVoxelUpdateCountDocument, kDeleteVoxelUpdatesDocument); the published SDL this snapshot is synced from does not carry them yet (waived 2026-12-01)',
-    'member-only',
-    'CrowdyJS',
-  ),
-  ...classifySchema(
-    [
-      'input:DeleteVoxelUpdatesInput',
-      'input:VoxelUpdateSelectionInput',
-      'type:DeleteVoxelUpdatesResult',
-      'type:FleetSessionInfo',
-      'type:VoxelUpdateCount',
-    ],
-    CATEGORY.COVERED,
-    'the inputs and the answers of those calls (Application API v2.95.0): VoxelsAPI passes the inputs as the caller builds them and returns the answers as graphql::Json, with VoxelUpdatesDeletion for the totals, and domains::FleetSessionListing reads a listed session; the published SDL this snapshot is synced from does not carry them yet (waived 2026-12-01)',
-    'definition-only',
-    'CrowdyJS',
-  ),
-  ...classifySchema(
-    ['type:OrgManagedPlayerSettings.fleetSessionsOpen'],
-    CATEGORY.COVERED,
-    'how many fleet sessions an organization has open (Application API v2.95.0), selected by admin().managedPlayers().settings() from a document written in the header (ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument); the published SDL this snapshot is synced from does not carry the field yet (waived 2026-12-01)',
-    'member-only',
-    'CrowdyJS',
-  ),
+  // The group of 2026-12-01 that lived here (CrowdyCPP 0.96.0, the pin at CrowdyJS 18.42.0:
+  // the open fleet sessions, the count and removal of recorded voxel edits and
+  // OrgManagedPlayerSettings.fleetSessionsOpen, which Application API v2.95.0 added and the
+  // published SDL did not carry) went stale on 2026-12-02 when the docs reached production,
+  // and refused 0.96.0's promotion to test. 0.96.1 synced the snapshot, moved the four
+  // documents from the headers to operations/, and removed it. The same thing twice (0.94.0,
+  // 0.96.0): a release that carries a dated group like these stays on dev, and the patch
+  // release that removes it is the one that is promoted.
 };
 
 const ROOT_CLASSIFICATIONS = {

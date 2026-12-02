@@ -901,7 +901,9 @@ against the same list on 2026-12-01:
   `https://ck-va-2%2eprod.crowdedkingdoms.com` was followed from the estate
   (`server_named_address_test` shows it when the check is taken out). The check is on the
   candidate's whole authority (host and port), it refuses a host to itself as well, and an
-  IPv6 zone id (`%25eth0`) falls under it. CrowdyJS needs none of this: `new URL()`
+  IPv6 zone id (`%25eth0`) falls under it. Since 0.96.1 the check is a function of its own,
+  `graphql::whyHostNotPlain(url)`, which `execGatewayRefusal` asks as well. CrowdyJS needs
+  none of this: `new URL()`
   normalizes the host it compares, and `fetch` dials the same parse. Do not add decoding
   here to "support" such hosts: no address the platform names has one.
 - **What was there before:** `moveToDatacenter()` checked the API address with
@@ -1115,7 +1117,8 @@ assignment's own requests with `connectTimeoutMs = 0` for that reason.
   is handed the value and nothing checks that it honors it. Seen and left: the HTTP
   transport does not set `CURLOPT_NOSIGNAL` (the WebSocket one does); with a libcurl built
   on the synchronous resolver, a timeout during the name lookup uses a signal, as the
-  request's timeout always has.
+  request's timeout always has. Looked at again for 0.96.1 and left: "`CURLOPT_NOSIGNAL` on
+  the HTTP transport", below.
 - One timing run over TLS, from the build machine against dev's shared origin on 2026-12-01,
   six `{ __typename }` requests in a row through one transport: 43 to 50 ms each with the
   transport of 0.95, and 48 ms for the first and 15 to 16 ms for each of the other five
@@ -1127,7 +1130,9 @@ assignment's own requests with `connectTimeoutMs = 0` for that reason.
 paths read it (the portal's handler, both gameplay refreshes); a caller's own
 `followRefreshAddress(token)` is not stopped by it.
 
-**The release pass of 2026-12-01: the pin, the schema, and what is written in headers.**
+**The release pass of 2026-12-01 (0.96.0): the pin, the schema, and what was written in
+headers until 0.96.1.** The dated group and the four header documents below lasted one day:
+"0.96.1" after this list says what became of them.
 
 - The pin is CrowdyJS 18.42.0 (`dev/v18.42.0`, eaf8792). The parity tools ran against a
   clone at that tag in `/tmp`, built there, with `CROWDYJS_PATH` set: a sibling checkout on
@@ -1177,35 +1182,72 @@ paths read it (the portal's handler, both gameplay refreshes); a caller's own
   connection is wanted (its requests and its socket share an instance), and CrowdyJS
   follows its caller's re-discovery callback as given.
 
-**What to do when the published schema has v2.95** (the docs reach prod; it needs the
-operator's go-ahead). Until then, run `npm run schema:drift` before a release and before a
-promotion: once the SDL carries these fields the dated group is stale, the gate refuses
-(`stale=9`), and `promote.mjs` stops at `parity:repin`, which is what made 0.94.0
-unpromotable.
+**0.96.1 (2026-12-02): the published schema caught up, and 0.96.0 never left dev.** The docs
+reached production at about 03:31 UTC, a day after 0.96.0 was tagged. `promote.mjs` to test
+had already refused 0.96.0 at `parity:repin` (the dated group stale against the schema of
+CrowdyJS `test/v18.42.0`), as 0.94.0 was refused. 0.96.1 is the release that goes through
+the tiers. **Test and prod are at 0.95.0** (`test/v0.95.0`, `prod/v0.95.0`): 0.95.1 was
+merged to dev and never tagged, and 0.96.0 has `dev/v0.96.0` only, so the promotion of
+0.96.1 carries all three, and MIGRATION's 0.96.1 entry says so. What it did, which is the recipe for the next dated group:
 
-1. Check the served SDL after the docs site's production deploy, not at its tag:
-   `curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c deleteVoxelUpdates`
-   must be above 0, then `npm run schema:drift`.
-2. `node scripts/schema-sync.mjs && node scripts/codegen.mjs`.
-3. Delete the dated group from `SCHEMA_BASELINE` in `tools/parity/parity.mjs` (the three
-   `classifySchema` blocks under "2026-12-01, CrowdyCPP 0.96.0") and leave a note in its
-   place, as the fleet group's.
-4. Move the four documents to `operations/`, copied from the pinned CrowdyJS: the
-   `FleetSessions` query into `operations/fleetSessions/FleetSessions.graphql`,
-   `operations/voxels/VoxelUpdateCount.graphql`, `operations/voxels/DeleteVoxelUpdates.graphql`,
+1. Checked the served SDL itself, after the docs site's production deploy and not at its
+   tag: `curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c deleteVoxelUpdates`
+   above 0, then `npm run schema:drift` (it said the SDL had moved).
+2. `node scripts/schema-sync.mjs && node scripts/codegen.mjs`. Parity then said
+   `schema differences=0 ... stale=9`: every entry of the group stale, as written.
+3. Deleted the dated group from `SCHEMA_BASELINE` and left a note in its place.
+4. Moved the four documents to `operations/`, copied from the pinned CrowdyJS: the
+   `FleetSessions` query appended to `operations/fleetSessions/FleetSessions.graphql`,
+   `operations/voxels/VoxelUpdateCount.graphql` and `DeleteVoxelUpdates.graphql` as files,
    and `fleetSessionsOpen` into the settings query of
-   `operations/managedPlayers/ManagedPlayers.graphql`. Run `node scripts/codegen.mjs`.
-5. Make the header constants aliases of the generated ones, under the names 0.96.0
-   published (`FleetSessionsAPI::kFleetSessionsDocument`,
-   `VoxelsAPI::kVoxelUpdateCountDocument`, `kDeleteVoxelUpdatesDocument`,
-   `ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument`), as 0.94.1 did for the fleet
-   documents. `managed_players_test` compares the settings document with the generated one
-   plus the field: it becomes an equality.
-6. `node tools/parity/parity.mjs --crowdyjs <checkout at the pin> --strict --write docs/parity-matrix.md`,
-   `npm run check:release`, the builds and `ctest`.
-7. Generated headers ship, so that is a patch version (0.96.1), as 0.94.1 was.
+   `operations/managedPlayers/ManagedPlayers.graphql`. `node scripts/codegen.mjs` again
+   (365 operations).
+5. Made the header constants aliases of the generated ones under the names 0.96.0
+   published (`FleetSessionsAPI::kFleetSessionsDocument` is
+   `gen::fleetSessions::kFleetSessionsIsolatedDocument`; `gen::fleetSessions::kFleetSessionsDocument`
+   is the whole file, a different thing with nearly the same name). **Compare each generated
+   document with the one the last release sent, byte for byte, before committing** (the
+   header at the release's tag against `crowdy/generated/operations.hpp`): all four were
+   identical. `managed_players_test` holds the settings document equal to the generated one.
+6. `node tools/parity/parity.mjs --crowdyjs <checkout at the pin> --strict --write docs/parity-matrix.md`
+   (`schema differences=0 ... stale=0`), `npm run check:release`, the builds and `ctest`.
+7. A patch version, because generated headers ship. A patch needs no change to the Opus
+   job's `find_package(CrowdyCPP 0.96 ...)` or the consumer's: the package's compatibility is
+   `SameMinorVersion`.
 
-**What is left after the 0.96.0 pass** (2026-12-01):
+**A release that carries a dated `SCHEMA_BASELINE` group stays on dev** (0.94.0, 0.96.0: twice
+in a week). The group is honest on the day it is written and stale the day the docs reach
+production, and the promotion re-syncs the schema from CrowdyJS at the destination, which
+already has the fields. Either wait for the published SDL before tagging, or tag on dev
+knowing that the patch release that removes the group is the one that is promoted, and say
+so in MIGRATION as 0.96.1's entry does.
+
+**`CURLOPT_NOSIGNAL` on the HTTP transport was looked at for 0.96.1 and left, on purpose.**
+It is not a few lines that are clearly right:
+
+- libcurl's own words (`libcurl-thread`, 8.13): with several threads, set it to 1 on every
+  handle; with it set, "your application needs to deal with the risk of a SIGPIPE (that at
+  least the OpenSSL backend can trigger)"; and left at 0 it "does not work in a threaded
+  situation", because libcurl saves and restores the process's SIGPIPE handler around each
+  call and another thread can be mid-transfer when it is restored.
+- So setting it trades one exposure for another. Without it, a libcurl built on the
+  synchronous resolver times a name lookup out with SIGALRM (the builder's 8.5.0 reports
+  `AsynchDNS`, the threaded resolver, where no signal is used; other builds were not
+  looked at), and the SIGPIPE guard is racy. With it, libcurl stops guarding SIGPIPE at all, and whether a write on a
+  connection the server closed can raise one depends on the libcurl and the TLS backend.
+  libcurl 8.13 writes through its own `send` with `MSG_NOSIGNAL` for OpenSSL
+  (`lib/vtls/openssl.c`, `ossl_bio_cf_out_write`); the HTTP transport supports older
+  releases, where that was not read. A kept connection the server closed is exactly what
+  0.96.0's pool writes to.
+- Doing it properly means the SDK also owns SIGPIPE for the length of a call (block it on
+  the calling thread and consume a pending one, POSIX only, differently on macOS), or the
+  HTTP transport gets a minimum libcurl, or the host application is told to ignore SIGPIPE.
+  Each is a decision for Michael, and none can be tested here without a libcurl that
+  raises one.
+- The WebSocket transport sets `CURLOPT_NOSIGNAL` 1 and has since it was written. It needs
+  libcurl 8.13, where the OpenSSL path above applies.
+
+**What is left after 0.96.0 and 0.96.1** (2026-12-02):
 
 - This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.96`),
   a CODEOWNERS path, as every minor bump does.
@@ -1213,17 +1255,22 @@ unpromotable.
   back to the shared origin, the address a refresh answers, the rule for a server-named
   address or the kept connections.
 - CrowdyJS follows its caller's re-discovery callback as given; holding it to the rule is a
-  follow-up for CrowdyJS. CrowdyPy re-vendors at `dev/v0.96.0`.
+  follow-up for CrowdyJS. CrowdyPy re-vendors at the 0.96.1 tag of its tier (0.96.0 exists
+  on dev only).
 - Nobody has run this against a tier with an instance removed or draining, or against
   Application API v2.95.1 (the proof is the fake transports and the loopback server, one
-  timing run and the idle measurement against dev). `e2e_fleet_session` has no step for
+  timing run and the idle measurement against dev). v2.95.1 is on every tier since
+  2026-12-02, prod at 03:16 UTC (the 0.96.1 brief's word, not checked from here). `e2e_fleet_session` has no step for
   `list` or an admin's `close`, and nothing live has called `voxels().count` or `remove`.
-- The promotion to test and prod needs CrowdyJS 18.42.0 at the destination, and the schema
-  check above first.
-- `execGatewayRefusal` (`src/domains/exec.cpp`, where a hub connect token may go; 0.95.0)
-  is a rule of its own that compares hosts with `isSameEstate`. It has no check for a
-  percent sign or a byte outside ASCII in the gateway's host. The security review of
-  2026-12-01 did not name it and this pass did not change it: Michael's call.
+- The promotion of 0.96.1 to test and prod: CrowdyJS 18.42.0 is at both destinations
+  (`test/v18.42.0`, `prod/v18.42.0`), and `npm run schema:drift` first, as always.
+- `execGatewayRefusal` refuses a gateway whose host or port has a percent sign or a byte
+  outside ASCII since 0.96.1, by `graphql::whyHostNotPlain`, the function `whyNotFollow`
+  asks. It was recorded here as left after 0.96.0's security review. Its other checks are
+  still a rule of their own (a hub connect token may also go to the default origin's
+  estate and to a loopback pair), and CrowdyJS's copy needs no such case because `new URL`
+  normalizes the host it compares; the shared fixture has no such gateway.
+- `CURLOPT_NOSIGNAL` on the HTTP transport: left, see above.
 
 ## libcurl WebSockets on Windows (0.95.1)
 

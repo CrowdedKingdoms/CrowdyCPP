@@ -79,6 +79,9 @@ int main() {
   if (crowdy::domains::kExecPlayerPassMaxBytes != 2048) return 1;
   if (!crowdy::domains::PlayerPass{}.pass.empty()) return 1;
   if (crowdy::domains::AppTokenResponse{}.playerPass.has_value()) return 1;
+  // 0.97.1: the token answers select the pass, and the refusal of a session token is read.
+  if (crowdy::domains::PortalAPI::kAppTokenFields.find("launchUrl playerPass runtimeGate") == std::string_view::npos) return 1;
+  if (crowdy::graphql::kAppTokenRequiredCode != "APP_TOKEN_REQUIRED" || crowdy::graphql::appTokenRequiredOf({})) return 1;
   if (crowdy::domains::PortalAPI::kPlayerPassDocument.find("playerPass") == std::string_view::npos) return 1;
   if (crowdy::domains::ExecAPI::kSetExecCallAsPolicyDocument.find("requiresPass") == std::string_view::npos) return 1;
 

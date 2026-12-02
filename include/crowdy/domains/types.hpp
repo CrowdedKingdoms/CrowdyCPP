@@ -109,6 +109,7 @@ struct AppTokenResponse {
   /// (0.95.0, Application API v2.90.0). A game server that signs a player in reads the
   /// player here and makes no `me` call. Every call that answers an app token selects it,
   /// so those calls need Application API v2.90.0: an earlier API refuses the selection.
+  /// (Since 0.97.1 they also select `playerPass`, below, which needs v2.96.0.)
   std::string userId;
   std::string appId;
   std::string expiresAt;    ///< ISO-8601; empty when non-expiring
@@ -136,13 +137,15 @@ struct AppTokenResponse {
     return !authorizedServerIp4.empty() && authorizedServerClientPort > 0;
   }
   /// The player pass that came with the token (`playerPass`, Application API v2.96.0): see
-  /// PlayerPass. NULL FROM THIS SDK'S OWN CALLS IN 0.97.0. The calls that answer an app
-  /// token (mintAppToken, refresh, exchangeCode and the rest) do not select the field yet:
-  /// an Application API before v2.96.0 refuses a selection it does not know, and that
-  /// would fail every sign-in and refresh there. Until a later release selects it, get a
-  /// pass with PortalAPI::playerPass() after a mint and after each refresh. It is read here
-  /// when the answer carries it, so an answer you parse from a document of your own that
-  /// selects `playerPass` fills it.
+  /// PlayerPass. An organization's game server shows it on its hub connection
+  /// (ExecConnection::vouch). It expires when the token does, and each refresh answers a
+  /// new one. Null when hubs are not set up on the tier.
+  ///
+  /// Every call of this SDK that answers an app token selects it since 0.97.1
+  /// (mintAppToken, exchangeCode and completeEntry, refresh, exchangeManagedPlayerAssertion,
+  /// signInWithMinecraft), so THOSE CALLS NEED APPLICATION API v2.96.0 FROM 0.97.1 ON: an
+  /// earlier Application API refuses the selection. In 0.97.0 they did not select it and
+  /// this was null. Keep it on your servers, and do not log it.
   NullableString playerPass;
 
   /// Checked migration helper for the native UDP int64 wire tail.

@@ -999,8 +999,12 @@ refresh is answered with the address of the instance that answered it while that
 stays in service, and with another instance's when it is about to be removed. So a refresh answer differs from the address in use in two cases:
 the instance is leaving, or the client called through the shared origin. Before v2.95.1 a
 refresh answer named an instance chosen anew, another one most of the time, so against an
-older API the client moves to another in-service instance at each refresh, which is harmless;
-there is no version check. Until
+older API the client moves to another in-service instance at each refresh. That is correct
+(each address serves the app) and not harmless for load: the older API picks the instance
+with the fewest realtime connections, request-only clients are not in that count, and every
+one that follows can land on one instance. MIGRATION and the compatibility page tell such a
+caller to set `followRefreshAddress = false` there (corrected 2026-12-02; 0.96.0's tag
+carries the first wording). There is no version check. Until
 0.96.0 no path read the answer's address (the first report of this pass found that), and a
 request-only client stayed on a leaving instance until its name was gone.
 

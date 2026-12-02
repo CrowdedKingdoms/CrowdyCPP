@@ -28,6 +28,7 @@
 #endif
 
 using namespace crowdy;
+using domains::FleetSessionListing;
 using domains::FleetSessionResponse;
 using domains::FleetSessionsAPI;
 
@@ -357,6 +358,77 @@ void testCloseAnswersWhetherASessionEnded() {
     CHECK(body["query"].asString().find("closeFleetSession(input: $input)") != std::string::npos);
     CHECK_EQ(body["variables"].dump(), std::string(R"({"input":{"appId":"7","gameTokenId":"9001"}})"));
   }
+}
+
+// 0.96.0, Application API v2.95.0 (CrowdyJS 18.42.0): the organization's open sessions, for
+// its own org token or for an admin's session. A game server that is killed leaves its
+// session open; list() is how it is found, and close() ends it.
+void testListAnswersTheOpenSessions() {
+  Rig rig;
+  FleetSessionsAPI api(rig.gql);
+  rig.http->reply =
+      R"({"data":{"fleetSessions":[)"
+      R"({"gameTokenId":"9001","appId":"7","orgTokenId":"41","maxPlayers":256,"openedAt":"2026-11-30T00:00:00.000Z","refreshedAt":"2026-11-30T12:00:00.000Z","expiresAt":"2026-12-01T12:00:00.000Z"},)"
+      R"({"gameTokenId":"9007199254740993","appId":"7","orgTokenId":"42","maxPlayers":64,"openedAt":"2026-11-29T00:00:00.000Z","refreshedAt":"2026-11-29T00:00:00.000Z","expiresAt":"2026-11-30T00:00:00.000Z"}]}})";
+  const std::vector<FleetSessionListing> sessions = api.list("3");
+  CHECK_EQ(sessions.size(), std::size_t{2});
+  CHECK_EQ(sessions[0].gameTokenId, std::string("9001"));
+  CHECK_EQ(sessions[0].appId, std::string("7"));
+  CHECK_EQ(sessions[0].orgTokenId, std::string("41"));
+  CHECK_EQ(sessions[0].maxPlayers, 256);
+  CHECK_EQ(sessions[0].openedAt, std::string("2026-11-30T00:00:00.000Z"));
+  CHECK_EQ(sessions[0].refreshedAt, std::string("2026-11-30T12:00:00.000Z"));
+  CHECK_EQ(sessions[0].expiresAt, std::string("2026-12-01T12:00:00.000Z"));
+  // An id past a double's integers stays the decimal string it was sent as.
+  CHECK_EQ(sessions[1].gameTokenId, std::string("9007199254740993"));
+  CHECK_EQ(sessions[1].maxPlayers, 64);
+
+  // Every app of the organization unless one is named.
+  graphql::Json body = bodyOf(rig.http->requests[0]);
+  const std::string query = body["query"].asString();
+  CHECK_EQ(query, std::string(FleetSessionsAPI::kFleetSessionsDocument));
+  CHECK(query.find("query FleetSessions($orgId: BigInt!, $appId: BigInt)") != std::string::npos);
+  CHECK(query.find("fleetSessions(orgId: $orgId, appId: $appId)") != std::string::npos);
+  for (const char* field : {"gameTokenId", "appId", "orgTokenId", "maxPlayers", "openedAt", "refreshedAt", "expiresAt"}) {
+    CHECK(query.find(field) != std::string::npos);
+  }
+  // No answer carries a session's token, and the document asks for none.
+  CHECK(query.find("token\n") == std::string::npos);
+  CHECK_EQ(body["variables"].dump(), std::string(R"({"orgId":"3"})"));
+  CHECK_EQ(headerOf(rig.http->requests[0], "Authorization"), "Bearer " + kOrgToken);
+  (void)api.list("3", "7");
+  CHECK_EQ(bodyOf(rig.http->requests[1])["variables"].dump(), std::string(R"({"appId":"7","orgId":"3"})"));
+
+  // None open, and the async twin.
+  rig.http->reply = R"({"data":{"fleetSessions":[]}})";
+  CHECK(api.list("3").empty());
+  bool called = false;
+  rig.http->reply =
+      R"({"data":{"fleetSessions":[{"gameTokenId":"5","appId":"7","orgTokenId":"41","maxPlayers":8,"openedAt":"a","refreshedAt":"b","expiresAt":"c"}]}})";
+  api.listAsync("3", "7", [&](graphql::GraphQLOutcome out, std::vector<FleetSessionListing> listed) {
+    called = true;
+    CHECK(out.ok());
+    CHECK_EQ(listed.size(), std::size_t{1});
+    CHECK_EQ(listed[0].gameTokenId, std::string("5"));
+  });
+  CHECK(called);
+  // A refusal lists nothing: an org token of another organization.
+  called = false;
+  rig.http->reply = refusal("SCOPE_MISSING");
+  api.listAsync("4", {}, [&](graphql::GraphQLOutcome out, std::vector<FleetSessionListing> listed) {
+    called = true;
+    CHECK(!out.ok());
+    CHECK(listed.empty());
+    CHECK_EQ(out.errors.front().code, std::string("SCOPE_MISSING"));
+  });
+  CHECK(called);
+
+  // An admin of the organization, with a session that holds manage_players, lists and ends
+  // any session of the organization: the same two calls with another bearer.
+  rig.auth->setToken("an-admins-session-token");
+  rig.http->reply = R"({"data":{"closeFleetSession":true}})";
+  CHECK(api.close("7", "9001"));
+  CHECK_EQ(headerOf(rig.http->requests.back(), "Authorization"), std::string("Bearer an-admins-session-token"));
 }
 
 // The refusals a game server tells apart, by extensions.code.
@@ -779,6 +851,7 @@ int main() {
   testCurrentServerIsOneAddress();
   testRefreshNamesTheSessionAndItsServer();
   testCloseAnswersWhetherASessionEnded();
+  testListAnswersTheOpenSessions();
   testRefusalsAreToldApart();
   testAnswersReachTheWireClass();
 #ifdef CROWDY_TEST_FLEET_LOOPBACK

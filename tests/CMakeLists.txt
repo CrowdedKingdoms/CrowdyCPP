@@ -55,6 +55,28 @@ add_executable(rediscover_test rediscover_test.cpp)
 target_link_libraries(rediscover_test PRIVATE crowdy_graphql Threads::Threads)
 add_test(NAME rediscover_test COMMAND rediscover_test)
 
+# A client that only makes requests re-discovers when they stop reaching its endpoint
+# (0.96.0), on a transport that answers by URL.
+add_executable(request_rediscover_test request_rediscover_test.cpp)
+target_link_libraries(request_rediscover_test PRIVATE crowdy Threads::Threads)
+add_test(NAME request_rediscover_test COMMAND request_rediscover_test)
+
+# A client uses the address its token refresh answers (0.96.0, Application API v2.95.1).
+add_executable(refresh_address_test refresh_address_test.cpp)
+target_link_libraries(refresh_address_test PRIVATE crowdy)
+add_test(NAME refresh_address_test COMMAND refresh_address_test)
+
+# A token refresh whose answer never arrives is sent again (0.96.0). The async cases wait
+# on the dispatcher in real time: about four seconds.
+add_executable(refresh_resend_test refresh_resend_test.cpp)
+target_link_libraries(refresh_resend_test PRIVATE crowdy Threads::Threads)
+add_test(NAME refresh_resend_test COMMAND refresh_resend_test)
+
+# Every path that moves a client on a server's word asks graphql::whyNotFollow (0.96.0).
+add_executable(server_named_address_test server_named_address_test.cpp)
+target_link_libraries(server_named_address_test PRIVATE crowdy)
+add_test(NAME server_named_address_test COMMAND server_named_address_test)
+
 add_executable(default_origin_test default_origin_test.cpp)
 target_link_libraries(default_origin_test PRIVATE crowdy)
 add_test(NAME default_origin_test COMMAND default_origin_test)
@@ -71,6 +93,14 @@ if(CROWDY_WITH_CURL)
     CROWDY_TEST_WITH_CURL=1)
 endif()
 add_test(NAME graphql_client_test COMMAND graphql_client_test)
+
+# The curl transport keeps its connections between calls (0.96.0): a loopback HTTP server
+# counts the connections it accepts. POSIX sockets, so not on Windows.
+if(CROWDY_WITH_CURL AND NOT WIN32)
+  add_executable(http_curl_reuse_test http_curl_reuse_test.cpp)
+  target_link_libraries(http_curl_reuse_test PRIVATE crowdy_graphql crowdy_http_curl Threads::Threads)
+  add_test(NAME http_curl_reuse_test COMMAND http_curl_reuse_test)
+endif()
 
 # The balancer's affinity cookie in libcurl's jar: an expired cks_ga (a draining ck-api)
 # must leave it. Only where the curl transport is built.
@@ -134,6 +164,11 @@ add_executable(users_test users_test.cpp)
 target_link_libraries(users_test PRIVATE crowdy)
 add_test(NAME users_test COMMAND users_test)
 
+# Counting and removing recorded voxel edits (0.96.0, Application API v2.95.0).
+add_executable(voxel_edits_test voxel_edits_test.cpp)
+target_link_libraries(voxel_edits_test PRIVATE crowdy)
+add_test(NAME voxel_edits_test COMMAND voxel_edits_test)
+
 add_executable(managed_players_test managed_players_test.cpp)
 target_link_libraries(managed_players_test PRIVATE crowdy)
 add_test(NAME managed_players_test COMMAND managed_players_test)
@@ -168,6 +203,17 @@ add_test(NAME chunk_store_test COMMAND chunk_store_test)
 add_executable(windows_macros_test windows_macros_test.cpp)
 target_link_libraries(windows_macros_test PRIVATE crowdy)
 add_test(NAME windows_macros_test COMMAND windows_macros_test)
+
+# windows.h's max macro, restored after <limits> the way MSVC does it.
+add_executable(windows_curl_max_test windows_curl_max_test.cpp)
+target_include_directories(windows_curl_max_test PRIVATE
+  "${PROJECT_SOURCE_DIR}/src/graphql")
+add_test(NAME windows_curl_max_test COMMAND windows_curl_max_test)
+
+add_test(NAME curl_ws_probe_result
+  COMMAND ${CMAKE_COMMAND}
+    -D CROWDY_TEST_TMP=${CMAKE_CURRENT_BINARY_DIR}/curl-ws-probe
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/curl_ws_probe_result.cmake)
 
 if(NOT CROWDY_NO_EXCEPTIONS)
   if(CROWDY_WITH_OPENSSL)

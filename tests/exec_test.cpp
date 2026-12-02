@@ -16,6 +16,7 @@
 #include "crowdy/graphql/auth_state.hpp"
 #include "crowdy/graphql/dropped_read.hpp"
 #include "crowdy/graphql/errors.hpp"
+#include "crowdy/graphql/estate.hpp"
 #include "crowdy/graphql/graphql_client.hpp"
 #include "crowdy/graphql/http.hpp"
 #include "crowdy/graphql/dispatcher.hpp"
@@ -1895,6 +1896,39 @@ void testGatewayRefusal() {
   CHECK(execGatewayRefusal("https://ck.dev.crowdedkingdoms.com/graphql", "wss://gw.example.org")
             .value_or("")
             .rfind("gw.example.org is outside the estate of ck.dev.crowdedkingdoms.com", 0) == 0);
+  // A gateway's host is compared as it is written and never decoded (0.96.1): one with a
+  // percent sign or a byte outside ASCII is refused, on the estate or off it, with the phrase
+  // graphql::whyNotFollow gives for the same host. Before 0.96.1 the first of these dialed.
+  {
+    const char* const api = "https://ck.dev.crowdedkingdoms.com/graphql";
+    const std::string host = "its host has a percent sign or a character outside ASCII";
+    const char* const refused[] = {
+        "wss://ckx-or-1%2eexec.dev.crowdedkingdoms.com",        // an encoded dot inside the estate
+        "wss://ckx-or-%31.exec.dev.crowdedkingdoms.com/connect", // an encoded label
+        "wss://ckx-\xC3\xB3r-1.exec.dev.crowdedkingdoms.com",     // a name outside ASCII
+        "wss://evil.example%2fx.exec.dev.crowdedkingdoms.com",  // reads as the estate, decodes otherwise
+        "wss://ckx%2eevil.example",                             // off the estate too: the host is said first
+        "wss://[fe80::1%25eth0]:8443",                          // an IPv6 zone id
+        "wss://ckx-or-1.exec.dev.crowdedkingdoms.com:%34%34%33", // the port is part of what is dialed
+    };
+    for (const char* gateway : refused) {
+      const std::string why = execGatewayRefusal(api, gateway).value_or("dials");
+      if (why != host) std::fprintf(stderr, "%s -> %s\n", gateway, why.c_str());
+      CHECK_EQ(why, host);
+      CHECK_EQ(graphql::whyNotFollow(api, gateway).value_or(""), host);
+    }
+    // To itself as well, and for a loopback pair.
+    CHECK_EQ(execGatewayRefusal("https://ck%2edev.crowdedkingdoms.com", "wss://ck%2edev.crowdedkingdoms.com")
+                 .value_or(""),
+             host);
+    CHECK_EQ(execGatewayRefusal("http://127.0.0.1:3000", "ws://127.0.0.1%2e:9443").value_or(""), host);
+    // A percent sign after the host is the path's or the query's: the gateway still dials.
+    CHECK(!execGatewayRefusal(api, "wss://ckx-or-1.exec.dev.crowdedkingdoms.com/connect?next=%2Fx"));
+    CHECK(!execGatewayRefusal(api, "wss://ckx-or-1.exec.dev.crowdedkingdoms.com/a%20b"));
+    // The earlier refusals keep their words: credentials are said before the host.
+    CHECK_EQ(execGatewayRefusal(api, "wss://user%40x:pw@ckx-or-1.exec.dev.crowdedkingdoms.com").value_or(""),
+             std::string("it carries credentials"));
+  }
   // An Application API URL that is not absolute is described, never shown: it can carry credentials.
   {
     const std::string why =

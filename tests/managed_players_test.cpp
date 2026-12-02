@@ -245,6 +245,30 @@ void testRemoveManyAndTheFleetLimits() {
   CHECK(settings["fleetSessionsEnabled"].asBool());
   CHECK_EQ(settings["maxFleetSessions"].asInt64(), 512);
   CHECK_EQ(settings["maxFleetPlayers"].asInt64(), 256);
+
+  // 0.96.0 (CrowdyJS 18.42.0, Application API v2.95.0): how many fleet sessions are open,
+  // beside how many the organization may hold. 0.96.0 wrote the document out in the header,
+  // the generated one with that field added, while the published schema did not carry the
+  // field. Since 0.96.1 it is the generated document, under the name 0.96.0 gave it.
+  rig.http->reply =
+      R"({"data":{"orgManagedPlayerSettings":{"orgId":"3","enabled":true,"fleetSessionsEnabled":true,"maxFleetSessions":512,"fleetSessionsOpen":3,"maxFleetPlayers":256}}})";
+  const graphql::Json open = players.settings("3");
+  CHECK_EQ(open["fleetSessionsOpen"].asInt64(), 3);
+  const std::string openQuery = bodyOf(rig.http->requests.back())["query"].asString();
+  CHECK_EQ(openQuery, std::string(domains::ManagedPlayersAPI::kOrgManagedPlayerSettingsDocument));
+  CHECK_EQ(openQuery, std::string(gen::managedPlayers::kOrgManagedPlayerSettingsIsolatedDocument));
+  // The field sits where 0.96.0's document had it, once.
+  const std::size_t field = openQuery.find("    maxFleetSessions\n    fleetSessionsOpen\n    maxFleetPlayers\n");
+  CHECK(field != std::string::npos);
+  CHECK(openQuery.find("fleetSessionsOpen", field + 40) == std::string::npos);
+  bool settingsDelivered = false;
+  players.settingsAsync("3", [&](graphql::GraphQLOutcome out) {
+    settingsDelivered = true;
+    CHECK(out.ok());
+    CHECK_EQ(out.data["fleetSessionsOpen"].asInt64(), 3);
+  });
+  CHECK(settingsDelivered);
+  CHECK(bodyOf(rig.http->requests.back())["query"].asString().find("fleetSessionsOpen") != std::string::npos);
 }
 
 void testRegisterSigningKeySendsJwkTextAndRefusesAPrivateKey() {

@@ -272,6 +272,11 @@ void testAHostIsNeverDecoded() {
   CHECK_EQ(why(kOn, "https://ck-va-2.prod.crowdedkingdoms.com:%34%34%33"), host);
   // To itself as well: nothing the platform names is written this way.
   CHECK_EQ(why("https://ck%2eprod.crowdedkingdoms.com", "https://ck%2eprod.crowdedkingdoms.com"), host);
+  // whyHostNotPlain is that check by itself (0.96.1), which execGatewayRefusal asks too.
+  CHECK_EQ(crowdy::graphql::whyHostNotPlain("wss://ck%2eevil.com").value_or(""), host);
+  CHECK_EQ(crowdy::graphql::whyHostNotPlain("https://ck-v\xC3\xA1-2.prod.crowdedkingdoms.com").value_or(""), host);
+  CHECK(!crowdy::graphql::whyHostNotPlain("https://ck-va-2.prod.crowdedkingdoms.com/a%20b?x=%2F"));
+  CHECK(!crowdy::graphql::whyHostNotPlain("not a url"));
   // A percent sign after the host is a path's or a query's, and is nobody's business here.
   CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com/graphql?next=%2Fx"));
   CHECK(mayFollow(kOn, "https://ck-va-2.prod.crowdedkingdoms.com/a%20b"));

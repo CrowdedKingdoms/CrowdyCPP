@@ -821,6 +821,122 @@ void testCrowdyClientInjectionAndPoll() {
   CHECK(handle.active());
 }
 
+// 0.96.0: a token refresh that answers another API address moves the client's requests
+// and leaves a subscription socket that works where it is. The instance it is on tells the
+// socket when it is draining; until then tearing it down would drop a subscription for
+// nothing.
+void testARefreshAddressKeepsALiveSocket() {
+  const std::string one = "https://ck-va-1.game.example.test";
+  const std::string two = "https://ck-va-2.game.example.test";
+  domains::AppTokenResponse answer;
+  answer.applicationApiUrl = two;
+  answer.applicationApiWsUrl = "wss://ck-va-2.game.example.test";
+
+  auto webSocket = std::make_shared<FakeTransport>();
+  ClientConfig config;
+  config.httpUrl = one;
+  config.wsUrl = "wss://ck-va-1.game.example.test";
+  config.transport = std::make_shared<FakeHttpTransport>();
+  config.webSocketTransport = webSocket;
+  config.webSocket.initialReconnectDelayMs = 0;
+  CrowdyClient client(std::move(config));
+  client.setToken("game-token");
+
+  int delivered = 0;
+  GraphQLSubscriptionCallbacks callbacks;
+  callbacks.onNext = [&](GraphQLSubscriptionOutcome) { ++delivered; };
+  auto handle = client.subscriptions().subscribe(
+      "subscription { watch { value } }", JVal(), {}, std::move(callbacks));
+  const auto first = webSocket->connection(0);
+  acknowledge(first);
+  CHECK(webSocket->request(0).url == "wss://ck-va-1.game.example.test/graphql");
+
+  // The refresh's address: requests move, the socket does not.
+  CHECK(client.followRefreshAddress(answer));
+  CHECK(client.graphqlClient().endpoint() == two + "/graphql");
+  CHECK_EQ(webSocket->connectionCount(), std::size_t{1});
+  CHECK(first->closes().empty());
+  CHECK(handle.active());
+  first->emitText(R"({"id":"1","type":"next","payload":{"data":{"watch":{"value":9}}}})");
+  client.poll();
+  CHECK_EQ(delivered, 1);
+  // What opens next dials the address the refresh answered.
+  CHECK(client.subscriptions().endpoint() == "wss://ck-va-2.game.example.test/graphql");
+  CHECK(client.websocketEndpoint() == "wss://ck-va-2.game.example.test/graphql");
+
+  // The socket fails later (the instance it was on has gone): the reconnect goes to the
+  // new address at its first attempt, with no re-discovery in between.
+  first->emitError(WebSocketErrorKind::Connection, true, "connection reset");
+  waitFor([&] { return webSocket->connectionCount() == 2; });
+  CHECK(webSocket->request(1).url == "wss://ck-va-2.game.example.test/graphql");
+  acknowledge(webSocket->connection(1));
+  CHECK(handle.active());
+
+  // A second client, whose socket is told the instance is draining before it fails. The
+  // re-discovery names the address the requests are already on, and the move it asks for
+  // brings the socket along at once: "already there" would leave it on the draining
+  // instance until that stopped.
+  auto drained = std::make_shared<FakeTransport>();
+  ClientConfig other;
+  other.httpUrl = one;
+  other.wsUrl = "wss://ck-va-1.game.example.test";
+  other.transport = std::make_shared<FakeHttpTransport>();
+  other.webSocketTransport = drained;
+  other.webSocket.initialReconnectDelayMs = 0;
+  CrowdyClient moving(std::move(other));
+  moving.setToken("game-token");
+  auto kept = moving.subscriptions().subscribe("subscription { watch { value } }", JVal(), {}, {});
+  acknowledge(drained->connection(0));
+  CHECK(moving.followRefreshAddress(answer));
+  CHECK_EQ(drained->connectionCount(), std::size_t{1});
+  CHECK(moving.moveToDatacenter(two, "wss://ck-va-2.game.example.test"));
+  CHECK_EQ(drained->connection(0)->closes().size(), std::size_t{1});
+  waitFor([&] { return drained->connectionCount() == 2; });
+  CHECK(drained->request(1).url == "wss://ck-va-2.game.example.test/graphql");
+  acknowledge(drained->connection(1));
+  // Everything is there now: the same move again is no move, and nothing reconnects.
+  CHECK(!moving.moveToDatacenter(two, "wss://ck-va-2.game.example.test"));
+  CHECK(drained->connection(1)->closes().empty());
+  CHECK_EQ(drained->connectionCount(), std::size_t{2});
+  CHECK(kept.active());
+
+  // A client with no socket open: its first subscribe dials the address the refresh answered.
+  auto later = std::make_shared<FakeTransport>();
+  ClientConfig quiet;
+  quiet.httpUrl = one;
+  quiet.wsUrl = "wss://ck-va-1.game.example.test";
+  quiet.transport = std::make_shared<FakeHttpTransport>();
+  quiet.webSocketTransport = later;
+  CrowdyClient idle(std::move(quiet));
+  idle.setToken("game-token");
+  CHECK(idle.followRefreshAddress(answer));
+  CHECK_EQ(later->connectionCount(), std::size_t{0});
+  auto opened = idle.subscriptions().subscribe("subscription { watch { value } }", JVal(), {}, {});
+  CHECK_EQ(later->connectionCount(), std::size_t{1});
+  CHECK(later->request(0).url == "wss://ck-va-2.game.example.test/graphql");
+
+  // The subscription client's own two ways to move.
+  auto transport = std::make_shared<FakeTransport>();
+  auto dispatcher = std::make_shared<Dispatcher>();
+  auto bare = makeClient(transport, std::make_shared<AuthState>(), dispatcher);
+  auto live = bare->subscribe("subscription { watch { value } }", JVal(), {}, {});
+  acknowledge(transport->connection(0));
+  CHECK(bare->setNextEndpoint("https://next.example.test/base/graphql"));
+  CHECK(!bare->setNextEndpoint("https://next.example.test/base/graphql"));  // already current
+  CHECK(!bare->setNextEndpoint(""));
+  CHECK(bare->endpoint() == "wss://next.example.test/base/graphql");
+  CHECK_EQ(transport->connectionCount(), std::size_t{1});
+  CHECK(transport->connection(0)->closes().empty());
+  // setEndpoint to the same address moves the socket that was left behind, once.
+  CHECK(bare->setEndpoint("https://next.example.test/base/graphql"));
+  CHECK_EQ(transport->connection(0)->closes().size(), std::size_t{1});
+  waitFor([&] { return transport->connectionCount() == 2; });
+  CHECK(transport->request(1).url == "wss://next.example.test/base/graphql");
+  acknowledge(transport->connection(1));
+  CHECK(!bare->setEndpoint("https://next.example.test/base/graphql"));
+  CHECK(live.active());
+}
+
 }  // namespace
 
 int main() {
@@ -838,6 +954,7 @@ int main() {
   testFrameAndUtf8Limits();
   testAcknowledgementTimeoutAndReconnectCap();
   testCrowdyClientInjectionAndPoll();
+  testARefreshAddressKeepsALiveSocket();
   std::printf("graphql_subscription_test passed\n");
   return 0;
 }

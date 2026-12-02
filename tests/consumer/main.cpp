@@ -43,5 +43,46 @@ int main() {
   crowdy::graphql::RediscoverCoordinator coordinator;
   if (coordinator.hasCallback()) return 1;
 
+  // 0.96.0: the addresses a client could not reach, the app of a client that only makes
+  // requests, and what a re-discovery reports.
+  crowdy::graphql::UnreachableAddresses unreachable;
+  unreachable.remember("https://ck-va-2.prod.example.test/graphql", 0);
+  if (!unreachable.contains("wss://ck-va-2.prod.example.test", 1)) return 1;
+  if (crowdy::graphql::addressKey("https://CK-VA-2.prod.example.test:443/graphql") !=
+      "ck-va-2.prod.example.test") {
+    return 1;
+  }
+  // The one rule for an address a server names, and the rule for "no answer".
+  if (!crowdy::graphql::mayFollow("https://ck.prod.example.test", "https://ck-va.prod.example.test")) return 1;
+  if (crowdy::graphql::mayFollow("https://ck.prod.example.test", "http://ck-va.prod.example.test")) return 1;
+  if (crowdy::graphql::mayFollow("https://1.2.3.4", "https://5.6.3.4")) return 1;
+  if (!crowdy::graphql::whyNotFollow("https://ck.prod.example.test", "https://evil.test")) return 1;
+  crowdy::graphql::GraphQLOutcome gateway;
+  gateway.status = crowdy::Errc::Rejected;
+  gateway.kind = crowdy::graphql::GraphQLErrorKind::Http;
+  gateway.httpStatus = 503;
+  if (!crowdy::graphql::gotNoAnswer(gateway)) return 1;
+  crowdy::graphql::RequestOptions options;
+  options.endpoint = "https://ck-va.prod.example.test/graphql";
+  if (crowdy::domains::kAppTokenRefreshResendWaitsMs.size() != 2) return 1;
+
+  // 18.42.0's additions: the switch, the open fleet sessions, and recorded voxel edits.
+  if (!crowdy::ClientConfig{}.followRefreshAddress) return 1;
+  if (crowdy::domains::kVoxelUpdatesDeleteMaxCalls != 40) return 1;
+  const crowdy::domains::FleetSessionListing listing;
+  const crowdy::domains::VoxelUpdatesDeletion deletion;
+  if (listing.maxPlayers != 0 || deletion.complete || deletion.edits != "0") return 1;
+  if (crowdy::graphql::kRediscoverProbeTimeoutMs != 10000) return 1;
+  // The connection's own timeout, apart from the request's, and the one question a move asks.
+  if (crowdy::ClientConfig{}.connectTimeoutMs != crowdy::graphql::kDefaultConnectTimeoutMs) return 1;
+  if (crowdy::graphql::HttpRequest{}.connectTimeoutMs != 5000) return 1;
+  if (crowdy::graphql::mayFollow("https://ck.example.com", "https://ck%2eexample.com")) return 1;
+  if (!crowdy::graphql::whyNotMove("https://a.example.com", "https://b.example.com", "wss://c.other.tld")) return 1;
+
+  crowdy::ClientConfig requestOnly;
+  requestOnly.appId = "107209219611648";
+  const crowdy::RediscoverResult none;
+  if (none.moved || none.onSharedOrigin || none.nowhereElse || !none.endpoint.empty()) return 1;
+
   return 0;
 }

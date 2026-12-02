@@ -50,9 +50,9 @@ void testPinnedCrowdyJsFixture() {
       generated::kCrowdyJsStudioLayoutFixtureV1);
   CHECK(fixture.isObject());
   CHECK_EQ(fixture["fixtureVersion"].asInt64(), std::int64_t{1});
-  CHECK(fixture["crowdyJs"]["version"].asStringView() == "18.41.0");
+  CHECK(fixture["crowdyJs"]["version"].asStringView() == "18.42.0");
   CHECK(fixture["crowdyJs"]["commit"].asStringView() ==
-        "359d3618323161d8b5a9664d2d1ca66cd2f968dd");
+        "eaf8792422536d63be50c33515dfdedb3d092140");
   CHECK(fixture["storageKey"].asStringView() ==
         STUDIO_LAYOUT_STORAGE_KEY);
 

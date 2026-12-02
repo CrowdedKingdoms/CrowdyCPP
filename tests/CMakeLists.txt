@@ -169,6 +169,12 @@ add_executable(voxel_edits_test voxel_edits_test.cpp)
 target_link_libraries(voxel_edits_test PRIVATE crowdy)
 add_test(NAME voxel_edits_test COMMAND voxel_edits_test)
 
+# The player pass on the Application API's side (0.97.0, Application API v2.96.0): the
+# pass query, the call-as policy, and the token answers that do not select the pass yet.
+add_executable(player_pass_test player_pass_test.cpp)
+target_link_libraries(player_pass_test PRIVATE crowdy)
+add_test(NAME player_pass_test COMMAND player_pass_test)
+
 add_executable(managed_players_test managed_players_test.cpp)
 target_link_libraries(managed_players_test PRIVATE crowdy)
 add_test(NAME managed_players_test COMMAND managed_players_test)

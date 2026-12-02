@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.97.0: the player pass.** An organization's game server can show that a player is signed in before it makes hub calls for that player. `portal().playerPass()` answers a pass for the player's app token (Application API v2.96.0), `ExecConnection::vouch(player, pass, done)` shows it on the server's hub connection (ck-exec 0.27.0), and `ExecReply::passRequired()` and `passInvalid()` read the two refusals. `exec().callAsPolicy` and `setCallAsPolicy` read and choose whether an app requires a pass. The SDK never vouches by itself: a hub server before ck-exec 0.27.0 ends a session that sends the frame. The calls that answer an app token do not select the pass yet, so ask for it after a mint and after each refresh. A sign-out does not end a pass before its expiry, 30 minutes at most. Your code needs no change. Parity pinned to CrowdyJS 18.42.0, which does not carry the pass yet. See [MIGRATION.md](MIGRATION.md).
+
 **v0.96.1: 0.96.0, with its documents generated from the published schema.** Your code needs no change from 0.96.0. The published schema carries what Application API v2.95.0 added, so the four GraphQL documents 0.96.0 wrote in its headers are generated from `operations/`, byte for byte the same. `execGatewayRefusal` refuses a hub gateway whose host has a percent sign or a character outside ASCII, as `graphql::whyNotFollow` does. 0.95.1 and 0.96.0 did not leave dev: on test and prod this is the first release after 0.95.0, and what v0.96.0 and v0.95.1 list below arrives with it. See [MIGRATION.md](MIGRATION.md).
 
 **v0.96.0: a client whose requests get no answer finds another address, and the HTTP transport keeps its connections.** After three requests in a row that do not reach its API endpoint, a client asks the shared origin where its app is served and moves there, with or without a subscription or a realtime connection. A client that only makes requests names its app in `ClientConfig::appId` (`gameClientConfig()` sets it from the app token). An answer that names an address the client just failed to reach is not followed: the client moves to the shared origin instead, and `rediscoverEndpoint(appId, unreachable)` returns what happened. A client also uses the address its token refresh answers (Application API v2.95.1): when a refresh names another address than the one in use, the client's requests go there from the next request on, and an open subscription socket stays where it is. Every move on a server's word is held to one rule (`graphql::whyNotFollow`): the same estate, an IP address only to itself, and never from `https` to `http`. The HTTP transport follows no redirect, and a token refresh that gets no answer is sent again twice at most. `fleetSessions().list` answers an organization's open fleet sessions and an organization admin's `close` ends any of them, `voxels().count`, `remove`, and `removeUntilComplete` count and remove recorded voxel edits, and `managedPlayers().settings()` answers `fleetSessionsOpen` (Application API v2.95.0). A realtime-server assignment that the Application API refused is returned with its `retryAfterMs` and is not asked again at once. The libcurl transport keeps up to 8 idle connections between calls, so a call no longer pays a DNS lookup, a TCP connection, and a TLS handshake each time. Parity pinned to CrowdyJS 18.42.0. See [MIGRATION.md](MIGRATION.md).
@@ -1351,9 +1353,41 @@ refusal `code`, its `retryAfterMs`, and its `message`. For `PLATFORM_BUSY`,
 
 A hub sees the first call as `Caller::Org { player: None }` and the second as
 `Caller::Org { player: Some(id) }`. The platform checks that the connection belongs to the
-app's organization. It does not check which player a call names: the organization vouches
-for its own players. `callAs` on a player's or a developer's connection sends nothing and
-answers `Denied`.
+app's organization. By default it does not check which player a call names: the
+organization vouches for its own players. `callAs` on a player's or a developer's
+connection sends nothing and answers `Denied`.
+
+### The player pass
+
+An app whose players have their own Crowded Kingdoms accounts can require a pass (0.97.0,
+ck-exec 0.27.0 and Application API v2.96.0). A pass is the Application API's signed
+statement that a player is signed in to the app. With the setting on, a `callAs` is
+refused unless the server has shown that player's pass on its connection, so holding the
+org token is not enough to act in the app's hubs as that player.
+
+```cpp
+// On the client the server built for this player, whose bearer is the player's app token:
+const crowdy::domains::PlayerPass pass = playerClient.portal().playerPass();
+hub->vouch(playerUserId, pass.pass, [](crowdy::domains::ExecReply reply) {
+  if (reply.passInvalid()) { /* get a new pass and vouch again */ }
+});
+hub->callAs(playerUserId, "player", key, "report", args, [](crowdy::domains::ExecReply reply) {
+  if (reply.passRequired()) { /* vouch for the player, then call again */ }
+});
+```
+
+- `vouch` is explicit. The SDK never sends it by itself, because a hub server before
+  ck-exec 0.27.0 ends a session that sends the frame.
+- A pass belongs to the connection it was shown on and expires with the app token it was
+  asked with. Vouch again for every player after a reconnect, and after each refresh of
+  a player's token with the new token's pass.
+- The calls that answer an app token do not select the pass in this release
+  (`AppTokenResponse::playerPass` is null), so call `portal().playerPass()` after a mint
+  and after each refresh.
+- `exec().setCallAsPolicy(appId, true)` turns the requirement on, with a person's session
+  that holds `manage_apps`. Turn it on last, after the app's servers vouch.
+  `exec().callAsPolicy(appId)` reads it.
+- A sign-out does not end a pass before its expiry, 30 minutes at most.
 
 ## The session layer: data structures that do the bookkeeping
 

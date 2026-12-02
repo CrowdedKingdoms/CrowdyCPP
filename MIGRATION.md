@@ -1,5 +1,69 @@
 # CrowdyCPP migration notes
 
+## 0.97.0 The player pass: a game server shows that its players are signed in
+
+Pinned to CrowdyJS 18.42.0, which does not carry the player pass yet. Your code needs no change: everything here
+is new, and the SDK sends none of it unless you call it. What the new calls need from the platform:
+
+- ck-exec 0.27.0 on the hub servers for `ExecConnection::vouch`, and for an app to require a pass. A hub server
+  before 0.27.0 ends a session that sends the vouch frame.
+- Application API v2.96.0 for `portal().playerPass()`, `exec().callAsPolicy`, and `exec().setCallAsPolicy`. An
+  earlier Application API refuses them.
+- Nothing newer for the rest: every other call works with what 0.96.1 worked with.
+
+Neither was on a tier when this was written, on December 2, 2026. This is the SDK's part of cks-minecraft-mod
+MC-35.
+
+- **What a pass is for.** An organization's game server holds one hub connection for itself
+  (`exec().connectAsServer`) and makes calls for a player it names (`callAs`). The hubs took the server's word
+  for which player that is. That is sound for the organization's own managed players. For a player with their
+  own Crowded Kingdoms account it means that whoever holds the org token can act in the app's hubs as that
+  player. A pass is the Application API's signed statement that this player is signed in to this app. An app can
+  now require it: a hub call for a player is then refused unless the server has shown that player's pass.
+- **`ExecConnection::vouch(player, pass, done)`** shows a pass on a server connection (client frame 0x06) and
+  reports the gateway's reply: `ok()`, or a refusal. `player` is the player's user id, as for `callAs`.
+  - It is explicit. The SDK never vouches by itself, because a hub server before ck-exec 0.27.0 ends a session
+    that sends the frame. Call it only where the hub servers run 0.27.0.
+  - A pass belongs to the connection it was shown on. Vouch again for every player after a reconnect
+    (`onReconnect` says when), and after each refresh of a player's app token, with the new token's pass. A
+    later vouch for the same player replaces the earlier one.
+  - A vouch caught by a lost connection is not sent again, unlike a call: `done` gets `Unavailable`.
+  - A pass that is empty or longer than `kExecPlayerPassMaxBytes` is not sent, and answers as `passInvalid()`.
+  - On a player's or a developer's connection nothing is sent and `done` gets `Denied`.
+- **`ExecReply::passRequired()` and `passInvalid()`** read the two refusals. Both are `Denied` replies whose
+  message starts with a code and a colon (`kExecPassRequiredCode`, `kExecPassInvalidCode`).
+  `passRequired()` is a `callAs` the app refused for want of a pass: no handler ran, so vouch and call again.
+  `passInvalid()` is a vouch whose pass the gateway did not take: get a new pass.
+- **`portal().playerPass()`** (`playerPassAsync`) answers `domains::PlayerPass { pass, expiresAt }` for the app
+  token the client holds: that token's player and app, expiring when the token does. The client's bearer must
+  be the player's app token. A session token is refused `APP_TOKEN_REQUIRED` and an org token
+  `ORG_TOKEN_NOT_ALLOWED`. On a game server this is the client it built for the player from the player's token.
+- **The token answers do not carry the pass in this release.** From Application API v2.96.0 every answer that
+  carries an app token also carries a pass, and `AppTokenResponse::playerPass` is where it is read. The calls
+  of this SDK that answer an app token (`mintAppToken`, `refresh`, `exchangeCode`, and the rest) do not select
+  that field yet, so it is null. An Application API before v2.96.0 refuses a selection it does not know, and
+  selecting the field would fail every sign-in and refresh there. So call `portal().playerPass()` after a mint
+  and after each refresh, and vouch with what it answers. A later release selects the field and needs
+  Application API v2.96.0 for every sign-in.
+- **`exec().callAsPolicy(appId)` and `exec().setCallAsPolicy(appId, requiresPass)`** read and choose whether
+  the app requires a pass (`execCallAsPolicy`, `setExecCallAsPolicy`), each with an `Async` twin, answering
+  `{ appId, requiresPass }`. Both need a person's session with `manage_apps` on the app: an org token and an
+  app token are refused. Turn it on last, after the app's servers vouch, because from then on a call for a
+  player without a pass is refused. It needs no deploy. An app with no hubs deployed answers `NOT_FOUND`, and
+  where the hub servers do not check passes yet, turning it on answers `FEATURE_DISABLED` and changes nothing.
+  Turning it off always works.
+- **A game server's order.** For each player: get the player's app token as before, call
+  `portal().playerPass()` on that player's client, then `hub->vouch(userId, pass.pass, done)`, then `callAs`.
+  When a `callAs` answers `passRequired()`, do the two steps again and call again.
+- **What is not in this release.** A sign-out does not end a pass before its expiry, and neither does access
+  that is revoked or suspended: a server that holds a player's pass can call for that player until the pass
+  expires, 30 minutes at most. Requiring a pass needs ck-exec 0.27.0 and Application API v2.96.0, and it is off
+  for every app until its developer turns it on.
+- **Documents written in the headers, for now.** The published schema this SDK generates from does not carry
+  what Application API v2.96.0 added. The three documents that name it are written in the headers until it
+  does: `PortalAPI::kPlayerPassDocument`, `ExecAPI::kExecCallAsPolicyDocument`, and
+  `ExecAPI::kSetExecCallAsPolicyDocument`. Your calls do not change when they move to the generated set.
+
 ## 0.96.1 The documents of 0.96.0 come from the published schema
 
 Everything 0.96.0 changed, with the platform releases 0.96.0 needs; pinned to CrowdyJS 18.42.0. Your code needs

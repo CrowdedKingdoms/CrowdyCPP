@@ -571,10 +571,9 @@ forces `reconnect` off, as `open` does); `connectAsServer` does, with a dialer.
 `tools/parity/fixtures/exec-client-frames.json` is ck-exec's own
 `crates/ckx-proto/tests/client-frames.json`, byte for byte, and the same file CrowdyJS tests
 against: copy it over again when ck-exec's changes, never edit it here. Since 0.97.0 it is
-ck-exec 0.27.0's, taken from the branch `feat/player-pass` at f117090 while its pull request
-was open (the vouch frame and three replies): compare it with ck-exec `dev` once that is
-merged, and copy again if it moved. `exec_test` counts the vouch cases, so a copy without
-them fails. Cases
+ck-exec 0.27.0's (the vouch frame and three replies), and it is byte for byte the copy
+CrowdyJS 18.43.0 carries (checked with `cmp` for 0.97.1). `exec_test` counts the vouch
+cases, so a copy without them fails. Cases
 only this SDK has (a player id past 2^53, an empty key, a multi-byte key) are a table in
 `exec_test`.
 
@@ -1251,18 +1250,17 @@ It is not a few lines that are clearly right:
 - The WebSocket transport sets `CURLOPT_NOSIGNAL` 1 and has since it was written. It needs
   libcurl 8.13, where the OpenSSL path above applies.
 
-## The player pass (0.97.0, cks-minecraft-mod MC-35)
+## The player pass (0.97.0 and 0.97.1, cks-minecraft-mod MC-35)
 
 The contract is `SPEC-2026-12-02-player-pass.md` in the workspace's project records (section 8 has the as-built wire and
-schema facts) and cks-game-api's `docs/PLAYER-PASS.md`. When 0.97.0 was written
-(2026-12-02) Application API v2.96.0 was tagged on dev and deployed nowhere, ck-exec
-0.27.0 was an open pull request, and CrowdyJS 18.43.0 was being built. **Nothing here has
-run against a tier**, though both are on dev and test since that day and CrowdyJS 18.43.0
-made the same calls live on dev. **0.97.0 stays on dev** (`dev/v0.97.0`): its promotion to
-test was refused on 2026-12-02 (`parity:repin`, `stale=3`), because `promote.mjs` re-pins
-to the tier's CrowdyJS, which was 18.43.0 by then, and the three native-first entries are
-stale against it. It leaves dev as 0.97.1, after the published schema has v2.96.0
-(open issue OI-2026-12-02-002). CrowdyPy 0.43.0 waits for that release.
+schema facts) and cks-game-api's `docs/PLAYER-PASS.md`. Application API v2.96.0 and ck-exec
+0.27.0 are on dev, test and prod since 2026-12-02, and CrowdyJS 18.43.0 is published on
+every tier. **0.97.0 stayed on dev** (`dev/v0.97.0`): it was written the day before, pinned
+to CrowdyJS 18.42.0, and its promotion to test was refused (`parity:repin`, `stale=3`)
+because `promote.mjs` re-pins to the tier's CrowdyJS and the three native-first entries
+were stale against 18.43.0. **0.97.1 is the release that leaves dev**: "0.97.1", below.
+The pass was proven live on dev and test with ck-exec's tier smoke and with CrowdyJS
+18.43.0's calls. **CrowdyCPP's own calls have not run against a tier.**
 
 - **`ExecConnection::vouch` is explicit, and nothing in the SDK may send frame 0x06 by
   itself.** A host before ck-exec 0.27.0 ends a session that sends a frame it does not
@@ -1281,73 +1279,84 @@ stale against it. It leaves dev as 0.97.1, after the published schema has v2.96.
 - `ExecReply::passRequired()` / `passInvalid()` match the code and the colon on a `Denied`
   reply, nothing after it: ck-exec's fixture says the sentence may change, and there are
   already two wordings of `PASS_REQUIRED`.
-- **The token answers do not select `playerPass`, on purpose.** `PortalAPI`'s token
-  documents are written in `portal.hpp`, and an Application API before v2.96.0 refuses a
-  selection it does not know: selecting the field would fail every mint and refresh on a
-  tier that runs v2.95.1, which production did. `AppTokenResponse::playerPass` is read by
-  `fromJson` and is null from this SDK's calls. `player_pass_test` holds the documents free
-  of the field. **Selecting it is for a release after every tier the release reaches runs
-  v2.96.0**; that release raises the floor of every sign-in to v2.96.0 and says so in
-  MIGRATION, as 0.95.0 did for `userId`.
+- **The token answers select `playerPass` since 0.97.1, and that is the floor of every
+  sign-in.** `PortalAPI`'s token documents are written in `portal.hpp` (eight selections,
+  held to CrowdyJS's `APP_TOKEN_FIELDS` by `tests/parity/app-token-fields.test.mjs`) and
+  `operations/portal/Minecraft.graphql` is the ninth. An Application API before v2.96.0
+  refuses a selection it does not know, so **from 0.97.1 on every call that answers an app
+  token needs v2.96.0** (v2.90.0 through 0.97.0, for `userId`). 0.97.0 left the field out
+  on purpose, because production ran v2.95.1 that day; it was added only once v2.96.0 was
+  on every tier the release reaches. **A new field on `AppTokenResponse` is a floor for
+  every sign-in: add it to the selections only after the Application API that has it is on
+  every tier, and say the new floor in MIGRATION, README and `docs/compatibility.md`.**
+  `player_pass_test` holds each token call to the selection and to a filled
+  `AppTokenResponse::playerPass`.
 - `portal().playerPass()` needs the player's app token as the client's bearer; a game
   server calls it on the per-player client it built from that token. `callAsPolicy` /
   `setCallAsPolicy` need a person's session with `manage_apps`. The audience was read in
   cks-game-api's `docs/PLAYER-PASS.md` and its schema at `origin/dev` (79cb03a7): none of
   the three root fields is an operator's.
 
-**The schema, and why there is no dated `SCHEMA_BASELINE` group yet.** The published SDL
-and the pinned CrowdyJS 18.42.0 both lack v2.96.0, so the two schemas agree
-(`schema differences=0`) and a group would have nothing to classify: every entry would be
-stale at once. What exists now: three documents written in the headers
-(`PortalAPI::kPlayerPassDocument`, `ExecAPI::kExecCallAsPolicyDocument`,
-`kSetExecCallAsPolicyDocument`), and three `NATIVE_FIRST_SURFACES` entries (`exec-vouch`,
-`player-pass-query`, `exec-call-as-policy`). The documents were written from the
-Application API's schema at `origin/dev`, not copied from CrowdyJS, which had none to copy.
-The published SDL against that schema differs in exactly seven places (read with
-`tools/parity/schema-surface.mjs`): `type:Query.playerPass`, `type:Query.execCallAsPolicy`,
-`type:Mutation.setExecCallAsPolicy`, `type:PlayerPass`, `type:ExecCallAsPolicy`,
-`input:SetExecCallAsPolicyInput`, `type:AppTokenResponse.playerPass`.
+**0.97.1 (2026-12-02): the pin pass and the schema pass in one, after the published
+schema had v2.96.0.** 0.97.0 wrote three documents in its headers and three
+`NATIVE_FIRST_SURFACES` entries, and no dated `SCHEMA_BASELINE` group (the published SDL and
+CrowdyJS 18.42.0 both lacked v2.96.0, so there was nothing to classify). What 0.97.1 did,
+in this order:
 
-**The pin pass for CrowdyJS 18.43.0** (after its tag; Michael asks for it). It is 0.96.0's
-second pass over again, with one thing that is new:
+1. Checked the served SDL (`curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c setExecCallAsPolicy`
+   above 0), `npm run schema:drift` (moved), `node scripts/schema-sync.mjs && node scripts/codegen.mjs`.
+2. `npm run parity:repin -- --crowdyjs <a built worktree at dev/v18.43.0>`. It stopped at
+   the matrix with `stale=3`: the three native-first entries, which were deleted with a
+   note in their place. The class scan lists `ExecConnection.vouch`,
+   `PortalAPI.playerPass` and `ExecAPI`'s two policy calls by the same names; four
+   `CROSS_CUTTING_BEHAVIORS` entries hold the rest (`exec-pass-refusals`,
+   `exec-vouch-frame-and-result`, `player-pass-in-token-answers`,
+   `app-token-required-reader`).
+3. **`parity:repin` rewrites the old version string wherever it stands in `tests/`**, comments
+   included: "0.96.0 (CrowdyJS 18.42.0, ...)" became "18.43.0" in four files. Those say which
+   CrowdyJS a feature came from. `git diff tests/` after a re-pin and put such lines back.
+4. Moved the documents to `operations/`: `ExecCallAsPolicy` and `SetExecCallAsPolicy` into
+   `operations/exec/Exec.graphql`, copied from CrowdyJS. CrowdyJS writes its `PlayerPass`
+   document in `portal.ts`, with no file to copy, so `operations/portal/PlayerPass.graphql`
+   is this SDK's own text, the one 0.97.0 sent. The header constants are aliases of the
+   generated ones. All three compared byte for byte with the headers at `dev/v0.97.0`
+   before committing.
+5. Added `playerPass` to the eight selections of `portal.hpp` and to
+   `operations/portal/Minecraft.graphql`, where CrowdyJS's `APP_TOKEN_FIELDS` has it
+   (between `launchUrl` and `runtimeGate`). See the bullet above for what that costs.
+6. `graphql::appTokenRequiredOf` and `kAppTokenRequiredCode`: CrowdyJS 18.43.0 exports
+   them and nothing in the gate lists an export of `src/errors.ts` this SDK lacks, so
+   read `git diff <old tag> <new tag> -- src/errors.ts src/index.ts` at every pin pass.
+7. `tools/parity/fixtures/exec-client-frames.json` is byte for byte CrowdyJS 18.43.0's
+   copy of ck-exec's file (`cmp`), so the copy 0.97.0 took from ck-exec's open branch is
+   the released one.
+8. Rewrote the matrix (`schema differences=0 portable gaps=0 unclassified=0 stale=0`),
+   `docs/compatibility.md`'s pin by hand, a patch version.
+9. **Simulated the promotion before pushing**, which is what 0.96.0 and 0.97.0 lacked. See
+   the next paragraph.
 
-1. Clone CrowdyJS at `dev/v18.43.0` into `/tmp`, build it, `npm run parity:repin -- --crowdyjs <it>`.
-   The three native-first entries go stale: delete them, map what the class scan now lists
-   (`METHOD_ALIASES` if a name differs), and pin the rest in `CROSS_CUTTING_BEHAVIORS`.
-2. Compare the three header documents with CrowdyJS's, text for text, and take CrowdyJS's
-   where they differ (operation names and field order): `check:operations` and the
-   documents' byte-for-byte move to `operations/` later depend on it.
-3. If the published SDL still lacks v2.96 (`npm run schema:drift`, and
-   `curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c setExecCallAsPolicy`),
-   the seven differences above become a dated `SCHEMA_BASELINE` group, as 0.96.0's nine
-   were. Six are `COVERED` by the header documents. **`type:AppTokenResponse.playerPass` is
-   not covered while the token documents do not select it**: classify it as what it is, a
-   field this SDK reads and does not select yet, with the reason above.
-4. **The new thing: CrowdyJS 18.43.0's token answers select `playerPass`** (the contract's
-   section 4), and `tests/parity` holds `portal.hpp`'s app-token selection to CrowdyJS's
-   field for field. That test will fail at the re-pin. It cannot be satisfied by adding
-   the field while any tier the release reaches runs an Application API before v2.96.0.
-   Either the pin pass waits for v2.96.0 on every tier, or the test gets a dated exception
-   for this one field that names this section. Ask Michael which; do not add the field to
-   get past the test.
-5. A release that carries the dated group stays on dev (see above), so plan 0.97.1.
+**Before a release is pushed, check that it can be promoted.** A release leaves dev only
+if strict parity passes against the CrowdyJS of test and of prod, because `promote.mjs`
+re-pins to the destination's tag. Two things have refused a promotion: a dated
+`SCHEMA_BASELINE` group (0.94.0, 0.96.0) and a native-first entry (0.97.0), each written
+because this SDK was ahead of the published schema or of the pinned CrowdyJS on the day.
+The check, in a scratch clone of this repository and never in the checkout:
 
-**What to do when the published schema has v2.96** (the docs reach production). The recipe
-is 0.96.1's, above ("0.96.1 (2026-12-02)"), with these names:
+1. Worktrees of CrowdyJS at `test/v<version>` and `prod/v<version>` under `/tmp`
+   (`git -C ../CrowdyJS worktree add --detach`), each with `npm ci && npm run build`; remove
+   them afterwards.
+2. `git clone --no-hardlinks . /tmp/<scratch>`, fetch this repository's `origin/test` and
+   `origin/prod` into it, merge the release branch into the tier branch, take the release's
+   side of the pin-carrying files on conflict (`docs/compatibility.md`,
+   `docs/parity-matrix.md`, `package.json`, the tests that assert the pin, the Studio
+   fixtures), then `npm run parity:repin -- --crowdyjs <the tier's worktree>` and
+   `CROWDYJS_PATH=<it> npm run check:release`. Then the same from that result into prod.
+3. Both must end `stale=0 unclassified=0 portable gaps=0 schema differences=0`. If the
+   tier's CrowdyJS is a version this release was not written against, that is the finding:
+   fix the release, do not push it and hope.
 
-1. `curl -s https://docs.crowdedkingdoms.com/schema/application-api.graphql | grep -c setExecCallAsPolicy`
-   above 0, then `npm run schema:drift`, then `node scripts/schema-sync.mjs && node scripts/codegen.mjs`.
-2. Delete the dated group from `SCHEMA_BASELINE` if the pin pass wrote one, and leave a note.
-3. Move the three documents to `operations/`, as the pinned CrowdyJS has them: `PlayerPass`
-   into `operations/portal/`, `ExecCallAsPolicy` and `SetExecCallAsPolicy` into
-   `operations/exec/Exec.graphql`. `node scripts/codegen.mjs`.
-4. Make `PortalAPI::kPlayerPassDocument`, `ExecAPI::kExecCallAsPolicyDocument` and
-   `kSetExecCallAsPolicyDocument` aliases of the generated constants, and compare each with
-   what the last release sent, byte for byte. `player_pass_test` holds the three texts to
-   the letter: it then compares with the generated constants.
-5. `playerPass` in the token answers is a separate decision (the bullet above): the
-   published schema having the field does not make it safe to select.
-6. Rewrite the matrix, `npm run check:release`, the builds, a patch version.
+It is not `promote.mjs` itself: the tool's own merge, its edit of the pin in
+`docs/compatibility.md` and its pull request are not exercised.
 
 **What is left after 0.96.0 and 0.96.1** (2026-12-02):
 
@@ -1373,9 +1382,9 @@ is 0.96.1's, above ("0.96.1 (2026-12-02)"), with these names:
   estate and to a loopback pair), and CrowdyJS's copy needs no such case because `new URL`
   normalizes the host it compares; the shared fixture has no such gateway.
 - `CURLOPT_NOSIGNAL` on the HTTP transport: left, see above.
-- 0.97.0 (the player pass): nothing ran against a tier; the fixture is from ck-exec's
-  open branch; CrowdyJS and CrowdyPy do not carry it yet; cks-docs has no page for it; and
-  the token answers' `playerPass` waits (see "The player pass").
+- The player pass (0.97.0, 0.97.1): CrowdyCPP's own calls have not run against a tier
+  (`vouch`, `playerPass()`, the policy calls, and a sign-in that selects `playerPass`).
+  CrowdyPy 0.43.0 vendors 0.97.1.
 
 ## libcurl WebSockets on Windows (0.95.1)
 

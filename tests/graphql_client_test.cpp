@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -645,6 +647,332 @@ void testAnOversizedResponseIsRefusedUnparsed() {
   CHECK_EQ(std::string(errcName(Errc::ResponseTooLarge)), std::string("ResponseTooLarge"));
 }
 
+// 0.96.0 (cks-minecraft-mod MC-42): the request path counts requests that did not reach the
+// endpoint. A transport whose answer the test sets per call, in both builds.
+class ScriptedTransport final : public IHttpTransport {
+ public:
+  /// What the next calls answer; the last entry repeats.
+  std::function<HttpOutcome(const HttpRequest&)> answer;
+  std::vector<std::string> urls;
+
+  HttpResponse send(const HttpRequest& request) override { return sendOutcome(request).response; }
+  HttpOutcome sendOutcome(const HttpRequest& request) noexcept override {
+    {
+      std::lock_guard lock(mutex_);
+      urls.push_back(request.url);
+    }
+    return answer(request);
+  }
+
+ private:
+  std::mutex mutex_;
+};
+
+HttpOutcome unresolved() { return {Errc::SocketError, {}, "HTTP request failed: Could not resolve hostname"}; }
+HttpOutcome timedOut() { return {Errc::Timeout, {}, "HTTP request timed out"}; }
+
+void testUnreachableRequestsAreCounted() {
+  auto http = std::make_shared<ScriptedTransport>();
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  auto client = makeClient(http);
+  std::vector<UnreachableEndpoint> reports;
+  client->setUnreachableHandler(3, [&](const UnreachableEndpoint& gone) { reports.push_back(gone); });
+
+  // Two are not three.
+  CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Network);
+  CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Network);
+  CHECK(reports.empty());
+  // The third calls the handler once, with the endpoint and the transport's account.
+  CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Network);
+  CHECK_EQ(reports.size(), std::size_t{1});
+  CHECK_EQ(reports.at(0).endpoint, std::string("http://test/graphql"));
+  CHECK_EQ(reports.at(0).failures, 3);
+  CHECK_EQ(reports.at(0).lastError, std::string("HTTP request failed: Could not resolve hostname"));
+  // And the count starts again: three more for the next call. A timeout counts as well.
+  http->answer = [](const HttpRequest&) { return timedOut(); };
+  CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Timeout);
+  CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Timeout);
+  CHECK_EQ(reports.size(), std::size_t{1});
+  CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Timeout);
+  CHECK_EQ(reports.size(), std::size_t{2});
+
+  // The REST route on the endpoint's origin counts with the GraphQL requests.
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  CHECK(!client->getOutcome("/v1/model/models").status.ok());
+  CHECK(!client->requestOutcome("query", JVal()).ok());
+  CHECK(!client->getOutcome("/v1/model/models").status.ok());
+  CHECK_EQ(reports.size(), std::size_t{3});
+
+  // Zero, or no handler, switches it off.
+  client->setUnreachableHandler(0, [&](const UnreachableEndpoint& gone) { reports.push_back(gone); });
+  for (int i = 0; i < 7; ++i) (void)client->requestOutcome("query", JVal());
+  client->setUnreachableHandler(3, {});
+  for (int i = 0; i < 7; ++i) (void)client->requestOutcome("query", JVal());
+  CHECK_EQ(reports.size(), std::size_t{3});
+}
+
+void testAnAnswerStartsTheCountAgain() {
+  // Every kind of answer the Application API gives: data, a refusal (with a 5xx status too:
+  // the API's busy answer is a 503 that carries GraphQL errors), an HTTP status that is not
+  // a gateway's, and a body over the response limit.
+  const std::vector<HttpOutcome> answers = {
+      httpOk(200, R"({"data":{"ok":true}})"),
+      httpOk(503, R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryAfterMs":1300}}]})"),
+      httpOk(502, R"({"errors":[{"message":"upstream","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]})"),
+      httpOk(200, R"({"errors":[{"message":"no","extensions":{"code":"FORBIDDEN"}}]})"),
+      httpOk(500, "<html>Internal Server Error</html>"),
+      httpOk(401, "Unauthorized"),
+      httpOk(404, "Not Found"),
+      httpOk(429, "Too Many Requests"),
+      HttpOutcome{Errc::ResponseTooLarge, {}, "HTTP response larger than 64 bytes"},
+  };
+  for (const HttpOutcome& answered : answers) {
+    auto http = std::make_shared<ScriptedTransport>();
+    auto client = makeClient(http);
+    int calls = 0;
+    client->setUnreachableHandler(3, [&](const UnreachableEndpoint&) { ++calls; });
+    http->answer = [](const HttpRequest&) { return unresolved(); };
+    (void)client->requestOutcome("query", JVal());
+    (void)client->requestOutcome("query", JVal());
+    http->answer = [&](const HttpRequest&) { return answered; };
+    (void)client->requestOutcome("query", JVal());
+    http->answer = [](const HttpRequest&) { return unresolved(); };
+    (void)client->requestOutcome("query", JVal());
+    (void)client->requestOutcome("query", JVal());
+    CHECK_EQ(calls, 0);  // two, an answer, two: never three in a row
+    (void)client->requestOutcome("query", JVal());
+    CHECK_EQ(calls, 1);
+  }
+
+  // A cancelled request says nothing either way: it neither counts nor starts the count again.
+  auto http = std::make_shared<ScriptedTransport>();
+  auto client = makeClient(http);
+  int calls = 0;
+  client->setUnreachableHandler(3, [&](const UnreachableEndpoint&) { ++calls; });
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  (void)client->requestOutcome("query", JVal());
+  (void)client->requestOutcome("query", JVal());
+  http->answer = [](const HttpRequest&) { return HttpOutcome{Errc::Cancelled, {}, "cancelled"}; };
+  for (int i = 0; i < 5; ++i) {
+    CHECK(client->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Cancelled);
+  }
+  CancelToken cancel;
+  cancel.cancel();
+  RequestOptions cancelled;
+  cancelled.cancel = cancel;
+  CHECK(client->requestOutcome("query", JVal(), {}, cancelled).kind == GraphQLErrorKind::Cancelled);
+  CHECK_EQ(calls, 0);
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  (void)client->requestOutcome("query", JVal());
+  CHECK_EQ(calls, 1);  // the two before the cancellations, and this one
+}
+
+// A gateway in front of the API answers 502, 503 or 504 with no GraphQL errors when the API
+// behind it is not there: the request did not reach the Application API, and it counts as a
+// network failure does (gotNoAnswer, as CrowdyJS and CrowdyPy count it). So does a body
+// that is not GraphQL at all.
+void testAGatewaysAnswerIsNoAnswer() {
+  const std::vector<HttpOutcome> none = {
+      httpOk(502, "<html>502 Bad Gateway</html>"),
+      httpOk(503, "Service Unavailable"),
+      httpOk(504, ""),
+      httpOk(503, R"({"message":"no healthy upstream"})"),  // JSON, and no GraphQL errors in it
+      httpOk(200, "<html>captive portal</html>"),
+      httpOk(200, R"({"hello":"world"})"),
+  };
+  for (const HttpOutcome& gateway : none) {
+    auto http = std::make_shared<ScriptedTransport>();
+    http->answer = [&](const HttpRequest&) { return gateway; };
+    auto client = makeClient(http);
+    int calls = 0;
+    client->setUnreachableHandler(3, [&](const UnreachableEndpoint&) { ++calls; });
+    const GraphQLOutcome first = client->requestOutcome("query", JVal());
+    CHECK(!first.ok());
+    CHECK(gotNoAnswer(first));
+    (void)client->requestOutcome("query", JVal());
+    CHECK_EQ(calls, 0);
+    (void)client->requestOutcome("query", JVal());
+    CHECK_EQ(calls, 1);
+  }
+
+  // The rule itself, kind by kind.
+  const auto outcomeOf = [](HttpOutcome http) {
+    auto transport = std::make_shared<ScriptedTransport>();
+    transport->answer = [http](const HttpRequest&) { return http; };
+    return makeClient(transport)->requestOutcome("query", JVal());
+  };
+  CHECK(gotNoAnswer(outcomeOf(unresolved())));
+  CHECK(gotNoAnswer(outcomeOf(timedOut())));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(200, R"({"data":{"ok":true}})"))));
+  CHECK(!gotNoAnswer(outcomeOf(
+      httpOk(503, R"({"errors":[{"message":"busy","extensions":{"code":"PLATFORM_BUSY","retryAfterMs":1300}}]})"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(504, R"({"errors":[{"message":"slow"}]})"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(500, "oops"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(501, "oops"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(505, "oops"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(429, "slow down"))));
+  CHECK(!gotNoAnswer(outcomeOf(httpOk(403, "no"))));
+  CHECK(!gotNoAnswer(outcomeOf(HttpOutcome{Errc::ResponseTooLarge, {}, "too large"})));
+  CHECK(!gotNoAnswer(outcomeOf(HttpOutcome{Errc::Cancelled, {}, "cancelled"})));
+}
+
+// RequestOptions::endpoint: a request that names its own endpoint goes there whatever the
+// client's is, and says nothing about the client's endpoint unless it is the same one.
+void testARequestCanNameItsEndpoint() {
+  auto http = std::make_shared<ScriptedTransport>();
+  http->answer = [](const HttpRequest& request) {
+    return request.url == "http://first/graphql" ? unresolved() : httpOk(200, R"({"data":{"ok":true}})");
+  };
+  auto client = makeClient(http);
+  CHECK(client->setEndpoint("http://moved/graphql"));
+  int calls = 0;
+  client->setUnreachableHandler(1, [&](const UnreachableEndpoint&) { ++calls; });
+  RequestOptions first;
+  first.endpoint = "http://first/graphql";
+  CHECK(client->requestOutcome("query", JVal(), {}, first).kind == GraphQLErrorKind::Network);
+  CHECK_EQ(http->urls.back(), std::string("http://first/graphql"));
+  CHECK_EQ(calls, 0);  // not the client's endpoint: not counted against it
+  CHECK(client->requestOutcome("query", JVal()).ok());
+  CHECK_EQ(http->urls.back(), std::string("http://moved/graphql"));
+  // Async, the same.
+  GraphQLOutcome asyncOut;
+  client->requestAsync("query", JVal(), {}, first, [&](GraphQLOutcome out) { asyncOut = std::move(out); });
+  CHECK(asyncOut.kind == GraphQLErrorKind::Network);
+  CHECK_EQ(http->urls.back(), std::string("http://first/graphql"));
+  CHECK_EQ(calls, 0);
+  // Named and the same as the client's: counted.
+  RequestOptions same;
+  same.endpoint = "http://moved/graphql";
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  (void)client->requestOutcome("query", JVal(), {}, same);
+  CHECK_EQ(calls, 1);
+}
+
+void testAMoveStartsTheCountAgainAndLateOutcomesAreIgnored() {
+  auto http = std::make_shared<ScriptedTransport>();
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  auto client = makeClient(http);
+  int calls = 0;
+  client->setUnreachableHandler(3, [&](const UnreachableEndpoint&) { ++calls; });
+  (void)client->requestOutcome("query", JVal());
+  (void)client->requestOutcome("query", JVal());
+  CHECK(client->setEndpoint("http://moved/graphql"));
+  (void)client->requestOutcome("query", JVal());
+  (void)client->requestOutcome("query", JVal());
+  CHECK_EQ(calls, 0);  // two against each endpoint
+  (void)client->requestOutcome("query", JVal());
+  CHECK_EQ(calls, 1);
+
+  // Requests in flight across a move report on the endpoint the client left: three of them
+  // failing afterwards are not news about the one it is on. An async transport holds them.
+  auto held = std::make_shared<FakeAsyncTransport>();
+  held->defer = true;
+  held->outcome = unresolved();
+  auto late = makeClient(std::make_shared<FakeSyncTransport>());
+  late->setAsyncTransport(held);
+  int lateCalls = 0;
+  late->setUnreachableHandler(3, [&](const UnreachableEndpoint&) { ++lateCalls; });
+  std::vector<std::function<void(HttpOutcome)>> inFlight;
+  int delivered = 0;
+  for (int i = 0; i < 3; ++i) {
+    late->requestAsync("query", JVal(), {}, [&](GraphQLOutcome) { ++delivered; });
+    inFlight.push_back(std::move(held->saved));
+  }
+  CHECK(late->setEndpoint("http://moved/graphql"));
+  for (auto& complete : inFlight) complete(unresolved());
+  CHECK_EQ(delivered, 3);
+  CHECK_EQ(lateCalls, 0);
+}
+
+void testTheHandlerRunsOnceForFailuresThatArriveTogether() {
+  // Sixteen blocking requests fail at once. The third to report calls the handler; while it
+  // runs the others are the same news and are not counted, so they cannot call it again the
+  // moment it returns. The handler waits for every other request to have reported.
+  constexpr int kRequests = 16;
+  auto http = std::make_shared<ScriptedTransport>();
+  http->answer = [](const HttpRequest&) { return unresolved(); };
+  auto client = makeClient(http);
+  std::atomic<int> calls{0};
+  std::atomic<int> returned{0};
+  client->setUnreachableHandler(3, [&](const UnreachableEndpoint& gone) {
+    ++calls;
+    CHECK_EQ(gone.failures, 3);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    // Everyone but the caller of this handler, whose request returns after it.
+    while (returned.load() < kRequests - 1 && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+  });
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kRequests; ++i) {
+    threads.emplace_back([&] {
+      (void)client->requestOutcome("query", JVal());
+      ++returned;
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  CHECK_EQ(returned.load(), kRequests);
+  CHECK_EQ(calls.load(), 1);
+  // Afterwards the count starts again from nothing.
+  (void)client->requestOutcome("query", JVal());
+  (void)client->requestOutcome("query", JVal());
+  CHECK_EQ(calls.load(), 1);
+  (void)client->requestOutcome("query", JVal());
+  CHECK_EQ(calls.load(), 2);
+}
+
+void testTheHandlerMovesTheClientBeforeTheNextRequest() {
+  auto http = std::make_shared<ScriptedTransport>();
+  http->answer = [](const HttpRequest& request) {
+    return request.url == "http://test/graphql" ? unresolved() : httpOk(200, R"({"data":{"ok":true}})");
+  };
+  auto client = makeClient(http);
+  client->setUnreachableHandler(3, [&](const UnreachableEndpoint& gone) {
+    CHECK_EQ(gone.endpoint, std::string("http://test/graphql"));
+    CHECK(client->setEndpoint("http://elsewhere/graphql"));
+  });
+  for (int i = 0; i < 3; ++i) CHECK(!client->requestOutcome("query", JVal()).ok());
+  // The failed request is not sent again (a timed-out mutation may have been applied); the
+  // caller's next one goes to the new endpoint.
+  CHECK_EQ(http->urls.size(), std::size_t{3});
+  CHECK(client->requestOutcome("query", JVal()).ok());
+  CHECK_EQ(http->urls.back(), std::string("http://elsewhere/graphql"));
+
+  // Async: the handler runs before the failing request's callback, so the client has moved
+  // by the time the caller reacts.
+  auto async = std::make_shared<FakeAsyncTransport>();
+  async->outcome = unresolved();
+  auto asyncClient = makeClient(std::make_shared<FakeSyncTransport>());
+  asyncClient->setAsyncTransport(async);
+  std::vector<std::string> order;
+  asyncClient->setUnreachableHandler(3, [&](const UnreachableEndpoint&) {
+    order.push_back("handler");
+    CHECK(asyncClient->setEndpoint("http://elsewhere/graphql"));
+  });
+  for (int i = 0; i < 3; ++i) {
+    asyncClient->requestAsync("query", JVal(), {}, [&, i](GraphQLOutcome out) {
+      CHECK(out.kind == GraphQLErrorKind::Network);
+      order.push_back("callback " + std::to_string(i) + " at " + asyncClient->endpoint());
+    });
+  }
+  CHECK_EQ(order.size(), std::size_t{4});
+  CHECK_EQ(order.at(2), std::string("handler"));
+  CHECK_EQ(order.at(3), std::string("callback 2 at http://elsewhere/graphql"));
+
+#ifndef CROWDY_NO_EXCEPTIONS
+  // A handler that throws does not turn a failed request into a crash, and is asked again.
+  auto throwing = makeClient(http);
+  int thrown = 0;
+  throwing->setUnreachableHandler(1, [&](const UnreachableEndpoint&) {
+    ++thrown;
+    throw std::runtime_error("the shared origin is down too");
+  });
+  CHECK(throwing->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Network);
+  CHECK(throwing->requestOutcome("query", JVal()).kind == GraphQLErrorKind::Network);
+  CHECK_EQ(thrown, 2);
+#endif
+}
+
 #if !defined(_WIN32)
 // The client hangs up mid-body by design: a write to it must not raise SIGPIPE.
 #ifdef MSG_NOSIGNAL
@@ -762,6 +1090,13 @@ int main() {
   testAsyncStartThrowDeliversOnce();
 #endif
   testSetEndpointReportsWhetherItMoved();
+  testUnreachableRequestsAreCounted();
+  testAnAnswerStartsTheCountAgain();
+  testAGatewaysAnswerIsNoAnswer();
+  testARequestCanNameItsEndpoint();
+  testAMoveStartsTheCountAgainAndLateOutcomesAreIgnored();
+  testTheHandlerRunsOnceForFailuresThatArriveTogether();
+  testTheHandlerMovesTheClientBeforeTheNextRequest();
   testSyncRequestReturnsData();
 #ifndef CROWDY_NO_EXCEPTIONS
   testSyncRequestThrowsGraphql();

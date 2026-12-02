@@ -73,6 +73,15 @@ int main() {
   const crowdy::domains::VoxelUpdatesDeletion deletion;
   if (listing.maxPlayers != 0 || deletion.complete || deletion.edits != "0") return 1;
   if (crowdy::graphql::kRediscoverProbeTimeoutMs != 10000) return 1;
+  // 0.97.0, the player pass: the reply helpers, the pass and its bound, the token's field.
+  const crowdy::domains::ExecReply wanted{crowdy::domains::ExecStatus::Denied, "PASS_REQUIRED: vouch first"};
+  if (!wanted.passRequired() || wanted.passInvalid()) return 1;
+  if (crowdy::domains::kExecPlayerPassMaxBytes != 2048) return 1;
+  if (!crowdy::domains::PlayerPass{}.pass.empty()) return 1;
+  if (crowdy::domains::AppTokenResponse{}.playerPass.has_value()) return 1;
+  if (crowdy::domains::PortalAPI::kPlayerPassDocument.find("playerPass") == std::string_view::npos) return 1;
+  if (crowdy::domains::ExecAPI::kSetExecCallAsPolicyDocument.find("requiresPass") == std::string_view::npos) return 1;
+
   // The connection's own timeout, apart from the request's, and the one question a move asks.
   if (crowdy::ClientConfig{}.connectTimeoutMs != crowdy::graphql::kDefaultConnectTimeoutMs) return 1;
   if (crowdy::graphql::HttpRequest{}.connectTimeoutMs != 5000) return 1;

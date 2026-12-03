@@ -116,6 +116,10 @@ inline constexpr std::string_view kExecPassRequiredCode = "PASS_REQUIRED";
 /// another player, app or organization, or not a pass): `Denied`, the message starting
 /// with this code and a colon (ExecReply::passInvalid()).
 inline constexpr std::string_view kExecPassInvalidCode = "PASS_INVALID";
+/// How a call to a hub whose own start failed is answered (ck-exec 0.28.0): `Unavailable`,
+/// with a message that starts with this code, a colon and a space
+/// (ExecReply::startFailed()). CrowdyJS `EXEC_START_FAILED`.
+inline constexpr std::string_view kExecStartFailedCode = "START_FAILED";
 /// The longest pass a gateway decodes, in bytes. A host ends the session of a vouch whose
 /// pass is longer, so ExecConnection::vouch refuses one without sending it.
 inline constexpr std::size_t kExecPlayerPassMaxBytes = 2048;
@@ -160,6 +164,14 @@ struct ExecReply {
   /// the same way, without sending anything, for a pass that is empty or longer than
   /// kExecPlayerPassMaxBytes. Showing the same pass again does not help: get a new one.
   bool passInvalid() const;
+  /// The call reached a hub whose own start failed (0.98.0, ck-exec 0.28.0): `Unavailable`,
+  /// with a message that starts `START_FAILED: `. The hub did not run the call. CALLING
+  /// AGAIN AT ONCE DOES NOT HELP: the platform holds the hub back and tries its start again
+  /// later (ExecAPI::instances with `heldBack` says since when, and when next). If your
+  /// code calls again on every `Unavailable`, or on every retryable() reply, exclude this
+  /// one. retryable() stays true for it, as for every `Unavailable`. True for nothing else:
+  /// another status, or `Unavailable` with any other message.
+  bool startFailed() const;
   /// How long to wait before calling again, when a rate-limit refusal or a PLATFORM_BUSY
   /// refusal of the connect call says (`retry in N ms`). A gateway's or the API's word, so
   /// it is never more than kMaxRetryAfterWaitMs (30 s), whatever the message says (0.95.0).
@@ -217,6 +229,20 @@ struct ExecLogsQuery {
   /// Only lines of this flow (a line's `flow`, 32 hex digits): one call through every hub
   /// and host. `ExecAPI::logs` only; mod logs take no flow.
   std::string flow;
+};
+
+/// Which instances ExecAPI::instances lists (0.98.0, Application API v2.97.0). Left as it
+/// is: every instance of the app.
+struct ExecInstancesFilter {
+  /// `true`: only the instances the platform is holding back. `false`: only those it is
+  /// not. Unset: both.
+  std::optional<bool> heldBack;
+  /// Only instances of this node type: a type of the manifest, or a mod as `mod:<name>`.
+  /// Empty: every type.
+  std::string nodeType;
+  /// Only the instance with this key. Unset: every key. An empty string is a key of its
+  /// own (the root hub's, and a spoke's).
+  std::optional<std::string> key;
 };
 
 /// The close code a host ends a session with when the player's access ended: a suspension,
@@ -804,8 +830,80 @@ class ExecAPI : public DomainBase {
   /// instance's node type is not in the app's active version (a deploy or a rollback dropped
   /// the type and stopped it; it keeps its saved state), null from a manager older than
   /// ck-exec 0.19; selecting it needs ck-api v2.58.0. Requires `view_compute_diagnostics`.
+  ///
+  /// SINCE 0.98.0 IT NEEDS APPLICATION API v2.97.0 (v2.85.0 before): it selects the fields
+  /// below, which an earlier Application API refuses with HTTP 400. Each instance also
+  /// says `heldBackSince`, `startFailures`, `nextStartAt` (when the platform next tries a
+  /// held-back instance's start), `erasuresWaiting`, `lastStartFuel`, `lastStartFuelLimit`,
+  /// `lastSnapshotFuel`, `lastSnapshotBytes` and `fuelPerCall`: null from hub servers before
+  /// ck-exec 0.28.0. `filter` narrows the list (ExecInstancesFilter).
   graphql::Json instances(std::string appId) const;
+  graphql::Json instances(std::string appId, const ExecInstancesFilter& filter) const;
   void instancesAsync(std::string appId, graphql::GraphQLCallback done) const;
+  void instancesAsync(std::string appId, const ExecInstancesFilter& filter,
+                      graphql::GraphQLCallback done) const;
+  /// The ExecInstances and ExecAppStatus documents as 0.98.0 sends them: the generated ones
+  /// with what Application API v2.97.0 added (the filter and nine fields of an instance;
+  /// `heldBack` of a status). They are written here because the published schema
+  /// this SDK generates from does not carry v2.97.0 yet; they move to
+  /// operations/exec/Exec.graphql when it does (AGENTS.md, "What to do when the published
+  /// schema has v2.97").
+  static constexpr std::string_view kExecInstancesDocument =
+      R"gql(query ExecInstances($appId: BigInt!, $heldBack: Boolean, $nodeType: String, $key: String) {
+  execInstances(appId: $appId, heldBack: $heldBack, nodeType: $nodeType, key: $key) {
+    instanceId
+    nodeType
+    key
+    kind
+    phase
+    host
+    epoch
+    sinceMs
+    heldBack
+    heldBackSince
+    startFailures
+    nextStartAt
+    erasuresWaiting
+    lastStartFuel
+    lastStartFuelLimit
+    lastSnapshotFuel
+    lastSnapshotBytes
+    fuelPerCall
+    orphaned
+  }
+})gql";
+  static constexpr std::string_view kExecAppStatusDocument =
+      R"gql(query ExecAppStatus($appId: BigInt!) {
+  execAppStatus(appId: $appId) {
+    ...ExecAppStatusFields
+    heldBack {
+      count
+      erasuresWaiting
+      instances {
+        instanceId
+        nodeType
+        key
+        reason
+        since
+        startFailures
+        nextStartAt
+      }
+    }
+  }
+}
+
+fragment ExecAppStatusFields on ExecAppStatus {
+  activeVersion
+  disabled
+  disabledTypes
+  budgetPaused
+  budgetPauseReason
+  maxInstances
+  maxReservedMb
+  instanceLimit
+  instances
+  reservedMb
+})gql";
   /// The app's versions, newest first (`execVersions`): `{ version, createdBy, createdAt,
   /// types, active, manifestJson }`. `manifestJson` is the deployed manifest (a type's spawn
   /// seed shown as `seed_bytes`; parse it with graphql::Json::parse), null when the version's
@@ -825,6 +923,13 @@ class ExecAPI : public DomainBase {
   /// orgMaxReservedMb, orgInstances, orgReservedMb }` (`execAppStatus`; the org fields are the
   /// ceiling an unfunded organization's apps share, null without one, ck-api v2.80.0). Requires
   /// `view_compute_diagnostics`.
+  ///
+  /// SINCE 0.98.0 IT NEEDS APPLICATION API v2.97.0 (v2.85.0 before): it also selects
+  /// `heldBack { count, erasuresWaiting, instances { instanceId, nodeType, key, reason,
+  /// since, startFailures, nextStartAt } }`, how many instances the platform holds back
+  /// and the first ten of them, which an earlier Application API refuses with HTTP 400.
+  /// activateVersion() and setEnabled() answer a status without `heldBack` and need what
+  /// they needed.
   graphql::Json status(std::string appId) const;
   void statusAsync(std::string appId, graphql::GraphQLCallback done) const;
   /// The organization's compute ceiling (`orgComputeCeiling`; 0.95.0, Application API

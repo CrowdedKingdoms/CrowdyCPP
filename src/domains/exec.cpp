@@ -79,6 +79,15 @@ bool ExecReply::passInvalid() const {
   return status == ExecStatus::Denied && startsWithCode(payload, kExecPassInvalidCode);
 }
 
+bool ExecReply::startFailed() const {
+  // The code, a colon and a space, on `Unavailable` and on nothing else (ck-exec 0.28.0).
+  const std::string_view message(payload);
+  const std::string_view code = kExecStartFailedCode;
+  return status == ExecStatus::Unavailable && message.size() >= code.size() + 2 &&
+         message.substr(0, code.size()) == code && message[code.size()] == ':' &&
+         message[code.size() + 1] == ' ';
+}
+
 bool ExecReply::platformBusy() const {
   // The message a refused connect call leaves (dialFailureMessage): "no host for this app:
   // PLATFORM_BUSY, retry in N ms: ...".
@@ -1517,6 +1526,16 @@ graphql::JVal callAsPolicyInput(const std::string& appId, bool requiresPass) {
   return vars;
 }
 
+graphql::JVal instancesVariables(const std::string& appId, const ExecInstancesFilter& filter) {
+  // A filter is sent only when it is set: a null would mean the same, and an older
+  // Application API has no such argument to give it to.
+  graphql::JVal vars = appVariables(appId);
+  if (filter.heldBack) vars["heldBack"] = graphql::JVal(*filter.heldBack);
+  if (!filter.nodeType.empty()) vars["nodeType"] = graphql::JVal(filter.nodeType);
+  if (filter.key) vars["key"] = graphql::JVal(*filter.key);
+  return vars;
+}
+
 graphql::JVal enabledVariables(const std::string& appId, bool enabled, const std::string& nodeType) {
   graphql::JVal vars = appVariables(appId);
   vars["enabled"] = graphql::JVal(enabled);
@@ -1537,12 +1556,21 @@ void ExecAPI::logsAsync(std::string appId, const ExecLogsQuery& query, graphql::
 }
 
 graphql::Json ExecAPI::instances(std::string appId) const {
-  return exec(gen::exec::kExecInstancesIsolatedDocument, "execInstances", appVariables(appId),
+  return instances(std::move(appId), ExecInstancesFilter{});
+}
+
+graphql::Json ExecAPI::instances(std::string appId, const ExecInstancesFilter& filter) const {
+  return exec(kExecInstancesDocument, "execInstances", instancesVariables(appId, filter),
               gen::exec::kExecInstancesOperationName);
 }
 
 void ExecAPI::instancesAsync(std::string appId, graphql::GraphQLCallback done) const {
-  execAsync(gen::exec::kExecInstancesIsolatedDocument, "execInstances", appVariables(appId),
+  instancesAsync(std::move(appId), ExecInstancesFilter{}, std::move(done));
+}
+
+void ExecAPI::instancesAsync(std::string appId, const ExecInstancesFilter& filter,
+                             graphql::GraphQLCallback done) const {
+  execAsync(kExecInstancesDocument, "execInstances", instancesVariables(appId, filter),
             gen::exec::kExecInstancesOperationName, std::move(done));
 }
 
@@ -1569,12 +1597,12 @@ void ExecAPI::endpointStatsAsync(std::string appId, std::string nodeType, int si
 }
 
 graphql::Json ExecAPI::status(std::string appId) const {
-  return exec(gen::exec::kExecAppStatusIsolatedDocument, "execAppStatus", appVariables(appId),
+  return exec(kExecAppStatusDocument, "execAppStatus", appVariables(appId),
               gen::exec::kExecAppStatusOperationName);
 }
 
 void ExecAPI::statusAsync(std::string appId, graphql::GraphQLCallback done) const {
-  execAsync(gen::exec::kExecAppStatusIsolatedDocument, "execAppStatus", appVariables(appId),
+  execAsync(kExecAppStatusDocument, "execAppStatus", appVariables(appId),
             gen::exec::kExecAppStatusOperationName, std::move(done));
 }
 

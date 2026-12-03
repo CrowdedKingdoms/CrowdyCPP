@@ -54,6 +54,13 @@ struct RequestOptions {
   /// The `= {}` keeps `RequestOptions{token}`, which callers wrote while this struct had
   /// one member, free of -Wmissing-field-initializers.
   std::string endpoint = {};
+  /// Send this request with this Bearer token in place of the client's own, which is left
+  /// as it is (0.98.0; CrowdyJS `GraphQLRequestOptions.bearer`). Empty: the client's own.
+  /// For a server that holds its players' app tokens and reads for one of them
+  /// (FleetSessionsAPI::readPlayer): one request, no second client. Nothing is stored, the
+  /// client's AuthState is not touched, and a WRONG_DATACENTER refusal that is followed
+  /// sends the request again with this same token. Keep it out of logs, as any token.
+  std::string bearer = {};
 };
 
 /// Non-throwing result of an operation, the async twin of request(). ok() means

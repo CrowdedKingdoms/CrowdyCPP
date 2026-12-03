@@ -307,7 +307,9 @@ HttpRequest GraphQLClient::buildHttpRequest(std::string_view document, const JVa
   req.cancel = options.cancel;
   req.headers.emplace_back("Content-Type", "application/json");
   req.headers.emplace_back("Accept", "application/json");
-  const std::string token = auth_->token();
+  // One request may carry another token than the client's own (RequestOptions::bearer):
+  // the client's is neither read nor changed for it.
+  const std::string token = options.bearer.empty() ? auth_->token() : options.bearer;
   if (!token.empty()) req.headers.emplace_back("Authorization", "Bearer " + token);
   return req;
 }

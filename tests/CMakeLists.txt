@@ -171,6 +171,12 @@ add_test(NAME voxel_edits_test COMMAND voxel_edits_test)
 
 # The player pass on the Application API's side (0.97.0, Application API v2.96.0): the
 # pass query, the call-as policy, and since 0.97.1 the pass in every token answer.
+# Application API v2.97.0 and ck-exec 0.28.0 (0.98.0): playerChanges, readPlayer, the
+# stored-edits fallback, the usage calls, the instance filter and a failed start.
+add_executable(api_v297_test api_v297_test.cpp)
+target_link_libraries(api_v297_test PRIVATE crowdy)
+add_test(NAME api_v297_test COMMAND api_v297_test)
+
 add_executable(player_pass_test player_pass_test.cpp)
 target_link_libraries(player_pass_test PRIVATE crowdy)
 add_test(NAME player_pass_test COMMAND player_pass_test)

@@ -2295,6 +2295,106 @@ void testRefusedUpgrade() {
   conn->close();
 }
 
+// 0.98.0: what a game logs of a hub connection never shows its connect token. The URL the
+// transport is handed ends in the token, and a transport's error, a gateway's refusal or a
+// close reason may quote it back.
+void testNothingPrintedShowsTheConnectToken() {
+  ExecConnectOptions opts;
+  opts.callTimeoutMs = 2000;
+  const std::string token = "tok/secret+value=";
+  const std::string inUrl = "tok%2Fsecret%2Bvalue%3D";
+  const auto shows = [&](const std::string& text) {
+    return text.find(token) != std::string::npos || text.find(inUrl) != std::string::npos ||
+           text.find("secret") != std::string::npos;
+  };
+
+  // A transport's error that quotes the URL it was given, raw and as it was sent.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    // The URL does carry the token: that is what there is to keep out of text.
+    CHECK(transport->at(0)->url.find(inUrl) != std::string::npos);
+    WebSocketEvent failed;
+    failed.kind = WebSocketEventKind::Error;
+    failed.error.message = "could not connect to " + transport->at(0)->url + " (token " + token + ")";
+    transport->at(0)->emit(failed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK(!shows(r->message()));
+    CHECK(r->message().find("[connect token]") != std::string::npos);
+    CHECK(r->message().find("could not connect to ws://127.0.0.1:7721/v1/connect?token=") != std::string::npos);
+    CHECK(conn->lastFailure().has_value());
+    CHECK(!shows(conn->lastFailure()->message()));
+    // The one line for a log: the host and the state, and no token.
+    const std::string line = conn->describe();
+    CHECK(!shows(line));
+    CHECK(line.find("host=h1") != std::string::npos);
+    CHECK(line.find("server=false") != std::string::npos);
+    CHECK(line.find("open=false") != std::string::npos);
+    CHECK(line.find("subscriptions=0") != std::string::npos);
+    CHECK(line.find("127.0.0.1") == std::string::npos);  // nor the gateway URL
+    conn->close();
+    CHECK(conn->describe().find("closed=true") != std::string::npos);
+  }
+
+  // A gateway's refusal and a close reason that quote it.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    transport->at(0)->emit(refusedUpgrade(401, "token " + token + " expired"));
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK(!shows(r->message()));
+    CHECK_EQ(r->message(), std::string("the gateway refused the connection (HTTP 401: token [connect token] expired)"));
+    conn->close();
+  }
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    transport->at(0)->open();
+    CHECK(until(*dispatcher, [&] { return conn->connected(); }));
+    CHECK(conn->describe().find("open=true") != std::string::npos);
+    std::optional<std::string> ended;
+    conn->onAccessEnded([&](std::string) {});
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return last(transport->at(0), 0x01).has_value(); }));
+    WebSocketEvent closed;
+    closed.kind = WebSocketEventKind::Close;
+    closed.close.code = kExecCloseAccessEnded;
+    closed.close.reason = "access ended for " + inUrl;
+    transport->at(0)->emit(closed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK(!shows(r->message()));
+    CHECK(conn->lastFailure().has_value() && !shows(conn->lastFailure()->message()));
+  }
+
+  // A token that is part of the placeholder itself does not loop.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", "t", "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    WebSocketEvent failed;
+    failed.kind = WebSocketEventKind::Error;
+    failed.error.message = "tt";
+    transport->at(0)->emit(failed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK_EQ(r->message(), std::string("[connect token][connect token]"));
+    conn->close();
+  }
+}
+
 // ck-exec 0.16 closes a session with 4403 when the player's access ends: final, unlike any other close.
 void testAccessEnded() {
   CHECK_EQ(kExecCloseAccessEnded, 4403);
@@ -2412,6 +2512,7 @@ int main() {
   testCallTimesOut();
   testGatewayRefusal();
   testRefusedUpgrade();
+  testNothingPrintedShowsTheConnectToken();
   testAccessEnded();
   testRemoveListener();
   testOperations();

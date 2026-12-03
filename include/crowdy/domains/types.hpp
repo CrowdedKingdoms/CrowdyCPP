@@ -172,6 +172,13 @@ struct AppTokenResponse {
   /// The user id as an int64 (what ExecConnection::callAs and FleetCarryResult::userId
   /// carry); nullopt when it is not a decimal int64.
   std::optional<std::int64_t> userIdInt64() const { return graphql::parseBigInt(userId); }
+  /// The user id as ExecConnection::callAs and vouch take it (0.98.0): nullopt when it is
+  /// not a decimal int64, or is negative.
+  std::optional<std::uint64_t> userIdUint64() const {
+    const auto id = graphql::parseBigInt(userId);
+    if (!id || *id < 0) return std::nullopt;
+    return static_cast<std::uint64_t>(*id);
+  }
 
   static AppTokenResponse fromJson(const graphql::Json& j) {
     AppTokenResponse r;

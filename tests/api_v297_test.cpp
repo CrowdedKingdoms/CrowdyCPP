@@ -22,6 +22,7 @@
 #include "crowdy/graphql/http.hpp"
 #include "crowdy/graphql/schema_floor.hpp"
 #include "crowdy/kit/protocol.hpp"
+#include "crowdy/version.hpp"
 #include "test_util.hpp"
 
 using namespace crowdy;
@@ -597,6 +598,94 @@ void testInstancesFilterAndFields() {
   CHECK(!has(body["variables"].dump(), "heldBack"));
 }
 
+// The policy calls, read with a check: a missing field is never "off".
+void testThePolicyIsReadWithACheck() {
+  using domains::ExecCallAsPolicy;
+  const auto on = ExecCallAsPolicy::of(graphql::Json::parse(R"({"appId":"7","requiresPass":true})"));
+  CHECK(on.has_value());
+  CHECK(on && on->requiresPass);
+  CHECK(on && on->appId == "7");
+  const auto off = ExecCallAsPolicy::of(graphql::Json::parse(R"({"appId":"7","requiresPass":false})"));
+  CHECK(off.has_value());
+  CHECK(off && !off->requiresPass);
+  // What reads as false through asBool() and states nothing.
+  for (const char* answer : {R"({"appId":"7"})", R"({"appId":"7","requiresPass":null})",
+                             R"({"appId":"7","requiresPass":"true"})", R"({"appId":"7","requiresPass":1})",
+                             R"([])", R"(null)", R"(true)"}) {
+    CHECK(!ExecCallAsPolicy::of(graphql::Json::parse(answer)).has_value());
+  }
+  CHECK(!ExecCallAsPolicy::of(graphql::Json{}).has_value());
+
+  Rig rig;
+  rig.http->replies = {{200, R"({"data":{"execCallAsPolicy":{"appId":"7","requiresPass":true}}})"},
+                       {200, R"({"data":{"execCallAsPolicy":{"appId":"7"}}})"},
+                       {200, R"({"data":{"execCallAsPolicy":{"appId":"7","requiresPass":false}}})"},
+                       {200, R"({"errors":[{"message":"no","extensions":{"code":"FORBIDDEN"}}]})"}};
+  const std::optional<bool> first = rig.exec.requiresPass("7");
+  CHECK(first.has_value() && *first);
+  // The answer did not say: not known, and never false.
+  CHECK(!rig.exec.requiresPass("7").has_value());
+  std::optional<std::optional<bool>> third;
+  rig.exec.requiresPassAsync("7", [&](graphql::GraphQLOutcome out, std::optional<bool> required) {
+    CHECK(out.ok());
+    third = required;
+  });
+  CHECK(third.has_value() && third->has_value() && !**third);
+  std::optional<std::optional<bool>> refused;
+  rig.exec.requiresPassAsync("7", [&](graphql::GraphQLOutcome out, std::optional<bool> required) {
+    CHECK(!out.ok());
+    refused = required;
+  });
+  CHECK(refused.has_value() && !refused->has_value());
+}
+
+// The SDK follows no redirect, and says so without naming where one pointed.
+void testARedirectIsAFailureThatNamesNoTarget() {
+  for (const int status : {301, 302, 303, 307, 308}) {
+    Rig rig;
+    rig.auth->setToken("bearer-secret");
+    // What a redirect may carry: a page that names the target, or even a refusal that
+    // names another address. Neither is read.
+    rig.http->replies = {
+        {status, R"({"errors":[{"message":"moved","extensions":{"code":"WRONG_DATACENTER","applicationApiUrl":"https://elsewhere.invalid"}}]})"}};
+    const graphql::GraphQLOutcome out = rig.gql->requestOutcome("query Q { ok }", graphql::JVal(), "Q");
+    CHECK(!out.ok());
+    CHECK(out.kind == graphql::GraphQLErrorKind::Http);
+    CHECK_EQ(out.httpStatus, status);
+    CHECK_EQ(out.body, std::string(graphql::kRedirectNotFollowed));
+    CHECK_EQ(out.errorMessage, std::string(graphql::kRedirectNotFollowed));
+    CHECK(out.errors.empty());
+    CHECK(!has(out.body, "elsewhere") && !has(out.body, "bearer-secret"));
+    // Sent once, to the address the client was given, and the client did not move.
+    CHECK_EQ(rig.http->requests.size(), 1u);
+    CHECK_EQ(rig.gql->endpoint(), std::string("http://test/graphql"));
+
+    std::optional<graphql::GraphQLOutcome> got;
+    rig.gql->requestAsync("query Q { ok }", graphql::JVal(), "Q", [&](graphql::GraphQLOutcome o) { got = std::move(o); });
+    CHECK(got && got->kind == graphql::GraphQLErrorKind::Http && got->httpStatus == status);
+    CHECK(got && got->body == graphql::kRedirectNotFollowed);
+    CHECK_EQ(rig.http->requests.size(), 2u);
+#ifndef CROWDY_NO_EXCEPTIONS
+    bool threw = false;
+    try {
+      (void)rig.gql->request("query Q { ok }", graphql::JVal(), "Q");
+    } catch (const graphql::CrowdyHttpError& e) {
+      threw = true;
+      CHECK(!has(std::string(e.what()), "elsewhere") && !has(std::string(e.what()), "bearer-secret"));
+    }
+    CHECK(threw);
+#endif
+  }
+  // 300 and 399 are the edges; 299 and 400 are answers read as before.
+  Rig rig;
+  rig.http->replies = {{300, ""}, {399, ""}, {400, R"({"errors":[{"message":"bad","extensions":{"code":"BAD_USER_INPUT"}}]})"}};
+  CHECK_EQ(rig.gql->requestOutcome("query Q { ok }").body, std::string(graphql::kRedirectNotFollowed));
+  CHECK_EQ(rig.gql->requestOutcome("query Q { ok }").body, std::string(graphql::kRedirectNotFollowed));
+  const graphql::GraphQLOutcome refused = rig.gql->requestOutcome("query Q { ok }");
+  CHECK(refused.kind == graphql::GraphQLErrorKind::GraphQL);
+  CHECK_EQ(refused.errors.size(), 1u);
+}
+
 void testStatusSelectsHeldBack() {
   Rig rig;
   rig.http->replies = {{200, R"({"data":{"execAppStatus":{"appId":"7","heldBack":{"count":1,"erasuresWaiting":2,)"
@@ -631,6 +720,21 @@ int main() {
   testStartFailed();
   testInstancesFilterAndFields();
   testStatusSelectsHeldBack();
+  testThePolicyIsReadWithACheck();
+  testARedirectIsAFailureThatNamesNoTarget();
+  {
+    domains::AppTokenResponse token;
+    token.userId = "9007199254740993";
+    CHECK(token.userIdUint64() == std::optional<std::uint64_t>(9007199254740993ULL));
+    token.userId = "-4";
+    CHECK(!token.userIdUint64().has_value());
+    token.userId = "";
+    CHECK(!token.userIdUint64().has_value());
+    token.userId = "12x";
+    CHECK(!token.userIdUint64().has_value());
+  }
+  CHECK_EQ(crowdy::kVersion, std::string_view(CROWDYCPP_VERSION));
+  CHECK_EQ(crowdy::kVersionMinor, CROWDYCPP_VERSION_MINOR);
   std::puts("api_v297_test OK");
   return 0;
 }

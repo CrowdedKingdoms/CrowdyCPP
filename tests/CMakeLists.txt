@@ -171,6 +171,10 @@ add_test(NAME voxel_edits_test COMMAND voxel_edits_test)
 
 # The player pass on the Application API's side (0.97.0, Application API v2.96.0): the
 # pass query, the call-as policy, and since 0.97.1 the pass in every token answer.
+# The rule the installed package config refuses a libcurl without WebSockets by (0.98.0).
+add_test(NAME curl_websocket_check_test
+         COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/curl_websocket_check_test.cmake)
+
 # Application API v2.97.0 and ck-exec 0.28.0 (0.98.0): playerChanges, readPlayer, the
 # stored-edits fallback, the usage calls, the instance filter and a failed start.
 add_executable(api_v297_test api_v297_test.cpp)

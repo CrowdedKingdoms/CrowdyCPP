@@ -543,6 +543,38 @@ class ExecConnection::Impl : public std::enable_shared_from_this<Impl> {
     return ws_ && open_;
   }
 
+  /// For a log: what CrowdyJS's toJSON shows, and nothing that is a credential. The host is
+  /// the gateway's own name for itself; the endpoint's URL and token are not read.
+  std::string describe() const {
+    std::lock_guard lock(mu_);
+    std::string out = "ExecConnection{host=";
+    out += serverText(endpoint_.host, 255);
+    out += server_ ? ", server=true" : ", server=false";
+    out += (ws_ && open_) ? ", open=true" : ", open=false";
+    out += closed_ ? ", closed=true" : ", closed=false";
+    out += ", subscriptions=" + std::to_string(subs_.size()) + "}";
+    return out;
+  }
+
+  /// `text` with this connection's connect token taken out of it. What a transport or a
+  /// gateway says of a failed connection becomes lastFailure() and the reply of every
+  /// waiting call, which a game logs; the URL the transport was handed ends in the token,
+  /// and a transport's error may quote that URL.
+  std::string withoutTokenLocked(std::string text) const {
+    static constexpr std::string_view kPlaceholder = "[connect token]";
+    // The token as it is and as the URL carries it. They are the same for a token of
+    // unreserved characters: once is enough, and a second pass would read the placeholder.
+    const std::string encoded = queryValue(endpoint_.token);
+    for (const std::string& secret : {endpoint_.token, encoded == endpoint_.token ? std::string() : encoded}) {
+      if (secret.empty()) continue;
+      for (std::size_t at = text.find(secret); at != std::string::npos;
+           at = text.find(secret, at + kPlaceholder.size())) {
+        text.replace(at, secret.size(), kPlaceholder);
+      }
+    }
+    return text;
+  }
+
   std::optional<ExecReply> lastFailure() const {
     std::lock_guard lock(mu_);
     return lastFailure_;
@@ -778,7 +810,11 @@ class ExecConnection::Impl : public std::enable_shared_from_this<Impl> {
         ws = transport_ ? transport_->createConnection(req) : nullptr;
         if (!ws) {
           dialing_ = false;
-          attemptFailedLocked(run, Errc::NotConnected, "no WebSocket transport");
+          attemptFailedLocked(run, Errc::NotConnected,
+                              transport_ ? "the WebSocket transport made no connection"
+                                         : "no WebSocket transport: this program runs with a libcurl that has no "
+                                           "WebSocket support (graphql::curlWebSocketTransportAvailable()), and "
+                                           "ClientConfig::webSocketTransport is not set");
         } else {
           gen = ++gen_;
           ws_ = ws;
@@ -938,7 +974,8 @@ class ExecConnection::Impl : public std::enable_shared_from_this<Impl> {
       open_ = false;
       dialing_ = false;
       reconnectDue_ = false;
-      const std::string why = reason.empty() ? "the host ended the session: access ended" : reason;
+      const std::string why =
+          reason.empty() ? "the host ended the session: access ended" : withoutTokenLocked(reason);
       lastFailure_ = ExecReply{ExecStatus::Denied, why};
       failAllLocked(run, why, ExecStatus::Denied);
       for (auto& w : waiters_) run.push_back([w] { w(Errc::Rejected); });
@@ -954,9 +991,10 @@ class ExecConnection::Impl : public std::enable_shared_from_this<Impl> {
 
   /// The current connection is gone (or being left): requeue or fail what was in
   /// flight on it, and reconnect. A later event from it is ignored.
-  void loseLocked(std::vector<std::function<void()>>& run, ExecStatus status, const std::string& why,
+  void loseLocked(std::vector<std::function<void()>>& run, ExecStatus status, const std::string& said,
                   bool immediately) {
     {
+      const std::string why = withoutTokenLocked(said);
       const bool wasOpen = open_;
       ws_.reset();
       open_ = false;
@@ -1248,6 +1286,8 @@ std::uint64_t ExecConnection::onAccessEnded(std::function<void(std::string)> lis
 void ExecConnection::removeListener(std::uint64_t id) { impl_->removeListener(id); }
 
 std::string ExecConnection::host() const { return impl_->host(); }
+
+std::string ExecConnection::describe() const { return impl_->describe(); }
 
 bool ExecConnection::connected() const { return impl_->connected(); }
 
@@ -1649,6 +1689,31 @@ graphql::Json ExecAPI::callAsPolicy(std::string appId) const {
 void ExecAPI::callAsPolicyAsync(std::string appId, graphql::GraphQLCallback done) const {
   execAsync(kExecCallAsPolicyDocument, "execCallAsPolicy", appVariables(appId),
             gen::exec::kExecCallAsPolicyOperationName, std::move(done));
+}
+
+std::optional<ExecCallAsPolicy> ExecCallAsPolicy::of(const graphql::Json& answer) {
+  if (!answer.isObject() || !answer["requiresPass"].isBool()) return std::nullopt;
+  ExecCallAsPolicy policy;
+  policy.appId = answer["appId"].asBigIntString();
+  policy.requiresPass = answer["requiresPass"].asBool();
+  return policy;
+}
+
+std::optional<bool> ExecAPI::requiresPass(std::string appId) const {
+  const auto policy = ExecCallAsPolicy::of(callAsPolicy(std::move(appId)));
+  if (!policy) return std::nullopt;
+  return policy->requiresPass;
+}
+
+void ExecAPI::requiresPassAsync(std::string appId,
+                                std::function<void(graphql::GraphQLOutcome, std::optional<bool>)> done) const {
+  callAsPolicyAsync(std::move(appId), [done = std::move(done)](graphql::GraphQLOutcome out) mutable {
+    std::optional<bool> required;
+    if (out.ok()) {
+      if (const auto policy = ExecCallAsPolicy::of(out.data)) required = policy->requiresPass;
+    }
+    done(std::move(out), required);
+  });
 }
 
 graphql::Json ExecAPI::setCallAsPolicy(std::string appId, bool requiresPass) const {

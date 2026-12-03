@@ -96,5 +96,22 @@ int main() {
   const crowdy::RediscoverResult none;
   if (none.moved || none.onSharedOrigin || none.nowhereElse || !none.endpoint.empty()) return 1;
 
+  // 0.98.0, reached through the umbrella only: the version, the checked policy reader, the
+  // fleet session's two requests, the player read's selection and the refusal reader.
+  if (crowdy::kVersion != std::string_view(CROWDYCPP_VERSION) || crowdy::kVersionMinor != 98) return 1;
+  if (crowdy::domains::ExecCallAsPolicy::of(crowdy::graphql::Json::parse(R"({"appId":"7"})"))) return 1;
+  crowdy::replication::FleetConfig fleetConfig;
+  if (!fleetConfig.namedRefusals || !fleetConfig.playerNotices) return 1;
+  crowdy::replication::FleetPlayerChanged::What what;
+  what.comm = true;
+  const crowdy::domains::FleetPlayerReadSelection selection = what;
+  if (!selection.comm || selection.groups) return 1;
+  crowdy::domains::ExecReply held{crowdy::domains::ExecStatus::Unavailable, "START_FAILED: x"};
+  if (!held.startFailed()) return 1;
+  crowdy::graphql::GraphQLOutcome outcome;
+  if (crowdy::graphql::refusedOnlyForUnknownField(outcome, "T", "f")) return 1;
+  if (crowdy::graphql::kRedirectNotFollowed.empty()) return 1;
+  (void)crowdy::graphql::curlWebSocketTransportBuilt();
+
   return 0;
 }

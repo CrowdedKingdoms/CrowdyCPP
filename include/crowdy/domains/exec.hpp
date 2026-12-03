@@ -231,6 +231,20 @@ struct ExecLogsQuery {
   std::string flow;
 };
 
+/// What ExecAPI::callAsPolicy and setCallAsPolicy answer, read with a check (0.98.0). The
+/// two calls answer the JSON as it came, and `answer["requiresPass"].asBool()` is false for
+/// an answer that does not carry the field at all, which reads as "the pass is not
+/// required". of() does not guess: it answers a policy only when the answer states one.
+struct ExecCallAsPolicy {
+  std::string appId;
+  bool requiresPass = false;
+
+  /// The policy `answer` states, or nullopt when it states none: it is not an object, or
+  /// its `requiresPass` is missing or is not a boolean. A failed call in a
+  /// CROWDY_NO_EXCEPTIONS build answers an empty Json, which is nullopt here.
+  static std::optional<ExecCallAsPolicy> of(const graphql::Json& answer);
+};
+
 /// Which instances ExecAPI::instances lists (0.98.0, Application API v2.97.0). Left as it
 /// is: every instance of the app.
 struct ExecInstancesFilter {
@@ -388,6 +402,12 @@ class ExecConnection {
 
   std::string host() const;
   bool connected() const;
+  /// This connection in one line, for a log (0.98.0; CrowdyJS `ExecConnection.toJSON`):
+  /// the host it is on, whether it is a server's, whether it is open or closed, and how
+  /// many topics it subscribes to. NEVER THE CONNECT TOKEN, the gateway URL (which ends in
+  /// it) or a player's pass. Print this, and not ExecEndpoint, whose `token` is the
+  /// credential.
+  std::string describe() const;
   /// Why the last attempt to connect failed, or the open connection was lost: nullopt until
   /// then, and again once a connection opens. Since ck-exec 0.10.0 a gateway refuses a bad
   /// connect token with HTTP 401 and its reason before any WebSocket exists, which is `Denied`
@@ -987,6 +1007,14 @@ fragment ExecAppStatusFields on ExecAppStatus {
   /// On another error, read callAsPolicy() and call again. Answers `{ appId, requiresPass }`.
   graphql::Json setCallAsPolicy(std::string appId, bool requiresPass) const;
   void setCallAsPolicyAsync(std::string appId, bool requiresPass, graphql::GraphQLCallback done) const;
+  /// callAsPolicy(), read with a check (0.98.0): whether the app requires the player's
+  /// pass, or nullopt when the answer did not say. A missing field is never "off". Read
+  /// setCallAsPolicy()'s answer the same way with ExecCallAsPolicy::of. A refusal throws as
+  /// callAsPolicy() does (nullopt in a CROWDY_NO_EXCEPTIONS build); the async form hands
+  /// over the outcome, and nullopt with any outcome that is not a stated policy.
+  std::optional<bool> requiresPass(std::string appId) const;
+  void requiresPassAsync(std::string appId,
+                         std::function<void(graphql::GraphQLOutcome, std::optional<bool>)> done) const;
   /// Move one node type's running instances to the app's active version
   /// (`execRestartType`): each is persisted and stopped, and starts again on the
   /// active version at its next call. A deploy changes what NEW instances run, and stops

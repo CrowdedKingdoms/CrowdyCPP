@@ -1510,7 +1510,32 @@ current). The 23 differences are a dated `SCHEMA_BASELINE` group, all covered.
 So 0.98.0 cannot leave dev, for two reasons that are one fact seen twice: test and prod
 have CrowdyJS 18.43.0 (`promote.mjs` re-pins to the destination's tag, and against 18.43.0
 the dated group and the 18.44.0 surfaces are stale), and Application API v2.97.0 is not
-there. The simulation of 2026-12-02 is recorded at the end of this section.
+there.
+
+**The simulation of 2026-12-02** (a scratch clone, `origin/test` b3219ef and `origin/prod`
+0547e9e, both 0.96.1; CrowdyJS worktrees at `test/v18.43.0` 6d39f43e and `prod/v18.43.0`
+9de505ba). The merge conflicts in the nine pin-carrying files, as every promotion's does,
+and takes the release's side. Then, the same on both tiers:
+
+- `npm run parity:repin` against the tier's CrowdyJS 18.43.0: **refused**,
+  `schema differences=0 portable gaps=0 unclassified=0 stale=44`. The 44 are the 23
+  entries of the dated schema group (18.43.0's schema is the published one, so nothing
+  differs and every entry is stale), the 10 new exports of `src/fleet-wire.ts` and
+  `src/fleet/session.ts`, the alias `ExecConnection.toJSON`, and the 10 surfaces of
+  18.44.0 (two of them `source missing`: `src/schema-floor.ts` and `src/no-redirect.ts`
+  do not exist in 18.43.0). `npm run check:release` fails on the same line.
+- `pin-tag.mjs --ref <tier>` and `scripts/ci/assert-default-origin.sh <tier>` pass.
+- What if the tier had CrowdyJS 18.44.0: re-pinned against the 18.44.0 worktree in place
+  of the tier's, both tiers end `schema differences=23 ... unclassified=0 stale=0` and
+  `check:release` passes (60 of 60). So the gate would take 0.98.0 as it is once
+  `test/v18.44.0` and `prod/v18.44.0` exist AND the published schema still carries
+  v2.96.0. When the published schema carries v2.97.0, `schema:drift` says behind and the
+  sync turns the group stale: that is 0.98.1.
+
+**What 0.98.0 waits on, in order:** the mod team's test on dev (the operator's word:
+nothing is promoted before it); Application API v2.97.0 and ck-exec 0.28.0 on the tier
+(four calls are refused without v2.97.0); CrowdyJS 18.44.0 released on the tier; and the
+docs site serving the v2.97.0 schema, after which the release to promote is 0.98.1.
 
 ### What to do when the published schema has v2.97
 

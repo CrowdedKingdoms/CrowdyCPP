@@ -288,6 +288,16 @@ if(NOT WIN32 AND CROWDY_WITH_OPENSSL)
   target_link_libraries(fleet_session_test PRIVATE crowdy_replication crowdy_crypto_openssl Threads::Threads)
   add_test(NAME fleet_session_test COMMAND fleet_session_test)
 
+  # Realtime servers v0.52.0 on a fleet session (0.98.0): the refusal that names its player
+  # and the notice that a carried player changed. Every case of the shared fixture
+  # (tools/parity/fixtures/fleet-v0.52-frames.json, CrowdyJS's byte for byte) against the
+  # codec and through a session's own receive path.
+  add_executable(fleet_v052_test fleet_v052_test.cpp)
+  target_link_libraries(fleet_v052_test PRIVATE crowdy_replication crowdy_graphql crowdy_crypto_openssl Threads::Threads)
+  target_compile_definitions(fleet_v052_test PRIVATE
+    CROWDY_PARITY_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tools/parity/fixtures")
+  add_test(NAME fleet_v052_test COMMAND fleet_v052_test)
+
   # Opens a UDP socket to a loopback assignment, as session_test does.
   add_executable(game_session_test game_session_test.cpp)
   target_link_libraries(game_session_test PRIVATE crowdy)

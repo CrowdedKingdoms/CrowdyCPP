@@ -557,7 +557,7 @@ void openConnected(FleetSession& fleet, FakeServer& server) {
   CHECK(fleet.open().ok());
   fleet.pump(0);
   CHECK_EQ(static_cast<int>(fleet.state()), static_cast<int>(ConnState::Connected));
-  CHECK_EQ(expectCapabilities(server), 0x03u);
+  CHECK_EQ(expectCapabilities(server), 0x33u);
 }
 
 /// `got` is the golden vector but for its last byte, the sequence number, which is `seq`.
@@ -1047,7 +1047,7 @@ void runEverySendForAPlayer() {
     CHECK(wire::verifyLongSpatial(crypto(), Bytes(got.data(), got.size()), fleetKey()).ok());
   }
   CHECK(fleet.sendCapabilities().ok());
-  CHECK_EQ(expectCapabilities(server), 0x03u);
+  CHECK_EQ(expectCapabilities(server), 0x33u);
 }
 
 // ---------------------------------------------------------------------------
@@ -1249,7 +1249,7 @@ void runCarryResendAndDeadline() {
   CHECK(waiting.carry({kPlayerToken, kPlayerId}).ok());
   CHECK_EQ(waiting.stats().messagesSent, 0u);
   waiting.pump(0);
-  CHECK_EQ(expectCapabilities(later), 0x03u);
+  CHECK_EQ(expectCapabilities(later), 0x33u);
   CHECK_EQ(readCarry(later.recvOne(), kPlayerToken).player, kPlayerId);
 }
 
@@ -2175,26 +2175,27 @@ void runFleetOwnStateCapability() {
     cfg.transport.advertiseIntervalMs = 15'000;
     FleetSession fleet(cfg, crypto(), clock);
     CHECK(!fleet.fleetOwnState());
-    // Off by default: signed bundles and bound control only.
+    // Off by default: signed bundles and bound control, and since 0.98.0 the two requests
+    // of realtime servers v0.52.0 (named refusals, 16, and player notices, 32).
     openConnected(fleet, server);
 
     // Each change is advertised at once; the same value sends nothing.
     fleet.setFleetOwnState(true);
     CHECK(fleet.fleetOwnState());
-    CHECK_EQ(expectCapabilities(server), 0x0Bu);
+    CHECK_EQ(expectCapabilities(server), 0x3Bu);
     fleet.setFleetOwnState(true);
     server.expectNothing();
     fleet.setFleetOwnState(false);
     CHECK(!fleet.fleetOwnState());
-    CHECK_EQ(expectCapabilities(server), 0x03u);
+    CHECK_EQ(expectCapabilities(server), 0x33u);
     fleet.setFleetOwnState(false);
     server.expectNothing();
 
     // Beside the own-media echo: bits 2 and 3 together.
     fleet.setOwnMediaEcho(true);
-    CHECK_EQ(expectCapabilities(server), 0x07u);
+    CHECK_EQ(expectCapabilities(server), 0x37u);
     fleet.setFleetOwnState(true);
-    CHECK_EQ(expectCapabilities(server), 0x0Fu);
+    CHECK_EQ(expectCapabilities(server), 0x3Fu);
 
     // The periodic advertisement carries it, and each carried player's speaker lists follow
     // under the player's id.
@@ -2203,7 +2204,7 @@ void runFleetOwnStateCapability() {
     CHECK_EQ(server.recvOne()[0], 47u);
     clock.advance(cfg.transport.advertiseIntervalMs);
     fleet.pump(0);
-    CHECK_EQ(expectCapabilities(server), 0x0Fu);
+    CHECK_EQ(expectCapabilities(server), 0x3Fu);
     auto list = server.recvOne();
     CHECK_EQ(list[0], 47u);
     CHECK_EQ(tailIdSignedByFleet(list), kPlayerId);
@@ -2220,7 +2221,7 @@ void runFleetOwnStateCapability() {
     server.serves(fleet);
     CHECK(fleet.open().ok());
     fleet.pump(0);
-    CHECK_EQ(expectCapabilities(server), 0x0Bu);
+    CHECK_EQ(expectCapabilities(server), 0x3Bu);
   }
 }
 
@@ -2420,7 +2421,7 @@ void runSameServerKeepsItsCarries() {
                            Assignment{"127.0.0.1", "", server.port})
             .ok());
   CHECK_EQ(fleet.token().expiresAtEpochMs, kEpochMs + 86'400'000);
-  CHECK_EQ(expectCapabilities(server), 0x03u);
+  CHECK_EQ(expectCapabilities(server), 0x33u);
   fleet.pump(0);
   fleet.poll();
   server.expectNothing();
@@ -2441,7 +2442,7 @@ void runSameServerKeepsItsCarries() {
   pumpUntil(fleet, [&] { return asked == 1; });
   pumpUntil(fleet, [&] { return fleet.state() == ConnState::Connected; });
   CHECK_EQ(fleet.sessionEpoch(), 2u);
-  CHECK_EQ(expectCapabilities(server), 0x03u);
+  CHECK_EQ(expectCapabilities(server), 0x33u);
   fleet.pump(0);
   fleet.poll();
   server.expectNothing();
@@ -2477,7 +2478,7 @@ void runMoveOrderWaitsForARefresh() {
   CHECK(fleet.refreshDue());
   pumpUntil(fleet, [&] { return fleet.state() == ConnState::Connected; });
   CHECK_EQ(fleet.server().clientPort, first.port);
-  CHECK_EQ(expectCapabilities(first), 0x03u);  // again, from its new address
+  CHECK_EQ(expectCapabilities(first), 0x33u);  // again, from its new address
   fleet.pump(0);
   first.expectNothing();  // and no FLEET_CARRY: the same server
   CHECK(fleet.carries(a));
@@ -2486,7 +2487,7 @@ void runMoveOrderWaitsForARefresh() {
   CHECK(fleet.applyRefresh(TokenInfo{kFleetToken, kFleetId, 0}, Assignment{"127.0.0.1", "", second.port}).ok());
   CHECK(!fleet.moveOrdered());
   pumpUntil(fleet, [&] { return fleet.sessionEpoch() == 3 && fleet.state() == ConnState::Connected; });
-  CHECK_EQ(expectCapabilities(second), 0x03u);
+  CHECK_EQ(expectCapabilities(second), 0x33u);
   CHECK_EQ(readCarry(second.recvOne(), tokenFor(a)).player, a);
   CHECK(!fleet.carries(a));
   second.send(own(carryResultFrame(a, 7001, 0)));
@@ -2805,7 +2806,7 @@ void runSilenceMakesARefreshDue() {
     pumpUntil(fleet, [&] { return fleet.stats().reconnects == 1 && fleet.state() == ConnState::Connected; });
     fleet.pump(0);
     CHECK_EQ(fleet.server().clientPort, second.port);
-    CHECK_EQ(expectCapabilities(second), 0x03u);
+    CHECK_EQ(expectCapabilities(second), 0x33u);
     CHECK_EQ(readCarry(second.recvOne(), tokenFor(a)).player, a);
   }
 }
@@ -2887,7 +2888,7 @@ void runSessionReleasedEndsTheCarries() {
   // Opened again on the same server: its capabilities, then the player again.
   CHECK(fleet.open().ok());
   fleet.pump(0);
-  CHECK_EQ(expectCapabilities(server), 0x03u);
+  CHECK_EQ(expectCapabilities(server), 0x33u);
   CHECK_EQ(readCarry(server.recvOne(), tokenFor(a)).player, a);
   CHECK(!fleet.carries(a));
   server.send(own(carryResultFrame(a, 8001, 0)));
@@ -3250,7 +3251,7 @@ void runSetToken() {
   // then the carry, whose proof names the new id and which the new token signs.
   const std::string nextToken(64, 'n');
   CHECK(fleet.setToken(TokenInfo{nextToken, 9002, 0}).ok());
-  CHECK_EQ(expectCapabilities(server, 9002, nextToken), 0x03u);
+  CHECK_EQ(expectCapabilities(server, 9002, nextToken), 0x33u);
   auto got = server.recvOne();
   CHECK_EQ(readCarry(got, kPlayerToken, 9002, nextToken).player, kPlayerId);
   CHECK(!fleet.carries(kPlayerId));

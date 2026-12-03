@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.98.0: a refusal names its player, a game server is told when a carried player changes, and Application API v2.97.0.** A fleet session asks the realtime server for refusals that name the player they are for and for a notice when something changes for a carried player (realtime servers v0.52.0, which is on no tier yet; an older server ignores both requests). `FleetHandlers::sendRefused` then names the player whatever the session's send rate, and `FleetHandlers::playerChanged` says what changed. `fleetSessions().playerChanges` asks the same of the Application API for many players in one call, and `fleetSessions().readPlayer` reads one player's teams, channels, contacts, blocks, and app state in one request with that player's token. The stored-edits reads answer `completeThrough`, `voxels().count` answers `newestCreatedAt`, `exec().instances` takes a filter and lists the instances the platform holds back, and `ExecReply::startFailed()` reads a hub whose own start failed. Four calls need Application API v2.97.0 from this release on (`voxels().count`, `admin().usage().appGraphqlOperations`, `exec().instances`, `exec().status`); it is on dev, and test and production run v2.96.0. Parity pinned to CrowdyJS 18.44.0. See [What an upgrade to 0.98.0 changes](#what-an-upgrade-to-0980-changes) and [MIGRATION.md](MIGRATION.md).
+
 **v0.97.1: every token answer carries the player's pass, and the token calls need Application API v2.96.0.** `portal().mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, and `signInWithMinecraft` select `playerPass`, so `AppTokenResponse::playerPass` is filled and a game server vouches with it at sign-in and at each refresh. Those calls need Application API v2.96.0 from this release on (through 0.97.0 they needed v2.90.0); it has been on dev, test, and prod since December 2, 2026. The three documents 0.97.0 wrote in its headers are generated from `operations/`, byte for byte the same, and `graphql::appTokenRequiredOf` is new. Nothing else changed. 0.97.0 did not leave dev, so on test and prod what v0.97.0 lists below arrives with this release. Parity pinned to CrowdyJS 18.43.0. See [MIGRATION.md](MIGRATION.md).
 
 **v0.97.0: the player pass.** An organization's game server can show that a player is signed in before it makes hub calls for that player. `portal().playerPass()` answers a pass for the player's app token (Application API v2.96.0), `ExecConnection::vouch(player, pass, done)` shows it on the server's hub connection (ck-exec 0.27.0), and `ExecReply::passRequired()` and `passInvalid()` read the two refusals. `exec().callAsPolicy` and `setCallAsPolicy` read and choose whether an app requires a pass. The SDK never vouches by itself: a hub server before ck-exec 0.27.0 ends a session that sends the frame. The calls that answer an app token do not select the pass yet, so ask for it after a mint and after each refresh. A sign-out does not end a pass before its expiry, 30 minutes at most. Your code needs no change. Parity pinned to CrowdyJS 18.42.0, which does not carry the pass yet. See [MIGRATION.md](MIGRATION.md).
@@ -570,7 +572,7 @@ Dependencies (all replaceable through interfaces):
 | Dependency | Used by | Replaceable via |
 |---|---|---|
 | libcurl | default HTTP transport | `crowdy::graphql::IHttpTransport` |
-| libcurl 8.13+ WebSocket APIs | optional default GraphQL subscriptions | `crowdy::graphql::IWebSocketTransport` |
+| libcurl 8.13+ WebSocket APIs | hub connections (`exec().connect`, `connectAsServer`, `call`, `callAs`, `vouch`) and GraphQL subscriptions | `crowdy::graphql::IWebSocketTransport` |
 | OpenSSL (libcrypto) | HMAC-SHA256 | `crowdy::core::ICrypto` |
 | yyjson (vendored) | JSON parse/serialize | internal only, not on the UDP path |
 | libopus (optional, `CROWDY_WITH_OPUS=ON`) | `crowdy/media/opus.hpp` | any codec: the voice helpers carry opaque frames |
@@ -588,9 +590,14 @@ for its age. A request waits 5 seconds for its connection by default
 (`ClientConfig::connectTimeoutMs`), apart from `ClientConfig::timeoutMs` for
 the whole request, so a call to an address where nothing answers fails as a
 timeout after that long and counts toward re-discovery; 0 sets no connect
-timeout. It follows no HTTP redirect: a request carries the player's
-token, and a 3xx is returned as the response it is. A transport you inject
-must not follow redirects either. A transport is one pool and one cookie jar: clients that share a
+timeout. It follows no HTTP redirect, and neither does the WebSocket
+transport: a request carries a Bearer token, and a hub connection's URL ends
+in its connect token. A transport you inject must not follow redirects
+either: hand the 3xx back as the response it is. The client reads a 3xx from
+any transport as a failure (`GraphQLErrorKind::Http`, the 3xx as
+`httpStatus`, and `graphql::kRedirectNotFollowed` as the text), and never
+reads what the redirect carried. It cannot see a redirect that a transport
+followed by itself. A transport is one pool and one cookie jar: clients that share a
 transport through `ClientConfig::transport` share both. The
 optional default WebSocket backend requires libcurl 8.13+ because older
 releases do not provide the fragmented-message semantics it needs. CMake
@@ -604,6 +611,19 @@ libcurl at run time. On Windows the transport is compiled with `NOMINMAX`, so
 continue to work on Linux, macOS, and Windows. The factory also checks that
 the linked libcurl is 8.13+ and actually advertises both `ws` and `wss`, since
 some distributions expose the APIs while compiling those protocols out.
+
+**Hub connections need that libcurl too, and a consumer must link the same one.** The
+installed package finds libcurl again when your project calls `find_package(CrowdyCPP)`.
+If it finds another libcurl than the SDK was built with (the system's, when your project
+does not pass the same `CMAKE_PREFIX_PATH`, or `CURL_INCLUDE_DIR` and `CURL_LIBRARY`), the
+program links and then has no WebSocket transport at run time. Since 0.98.0 the package
+refuses that at configure time: a libcurl older than 8.13, or one that says it has no
+`ws` and `wss`, fails `find_package` with a message that names what it found.
+`-DCROWDY_ALLOW_CURL_WITHOUT_WEBSOCKETS=ON` turns the failure into a warning, for a
+program that sets `ClientConfig::webSocketTransport` itself. CMake cannot always tell
+which protocols a libcurl has, so check `graphql::curlWebSocketTransportAvailable()` at
+startup as well. A `CrowdyClient` that starts without a transport its build has logs an
+error that says so.
 
 `CROWDY_WITH_OPUS=ON` (default OFF) builds `crowdy/media/opus.hpp`'s libopus wrapper as the
 target `crowdy_opus`, which `CrowdyCPP::crowdy` then links and which defines `CROWDY_HAS_OPUS`.
@@ -1233,11 +1253,38 @@ fleet.close();
 
 ### Why a send is refused
 
-`handlers.genericError` receives every refusal. A refusal echoes the one-byte sequence
-number of the send it answers and names no player. For a verified refusal
-`handlers.sendRefused` follows and names the player, when the session sent nothing for
-another player under that number in the last 3 seconds. A session that sends more than
-about 85 messages a second reuses a number sooner than that. Then match
+`handlers.genericError` receives every refusal, and `handlers.sendRefused` follows for a
+refusal that names a carried player.
+
+**From realtime servers v0.52.0 a refusal names the player its send was for** (0.98.0).
+The session asks for that by default (`FleetConfig::namedRefusals`,
+`setNamedRefusals(bool)`). `sendRefused` is then called for every refusal that verified,
+whatever the session's send rate:
+
+| `FleetSendRefused` | Meaning |
+|---|---|
+| `playerGameTokenId`, `userId` | The player. `userId` is 0 when the session's table no longer holds the player |
+| `code`, `sequence`, `verified` | The refusal. `unauthorized()` is true for `UNAUTHORIZED` (7) |
+| `named` | The refusal carried the player's id (realtime servers v0.52.0). False: the session found the player by the sequence number |
+| `carried` | The session counted the player as carried when the refusal arrived. False for a player it has released, or was told was released, and while a carry still waits for its answer |
+| `messageType`, `actorUpdate()` | What the refused send was, when the session still remembers it |
+| `heartbeat` | The refused send was a heartbeat |
+
+`unauthorized()` with `carried` true, for a send the session believed it could make (a
+player's own pose: `actorUpdate()`), is the sign that the realtime server no longer counts
+the player as carried here. Carry the player again. You no longer need a table of your own that maps sequence numbers
+to players.
+
+A refusal's player is read only from a frame that verified. Anyone who can send a
+datagram to the session's socket can write any id into a refusal, so for an unverified
+one `genericError` is called as for a three-byte refusal (`GenericError::named` false)
+and `sendRefused` is not called. A refusal of the session's own message
+(`GenericError::sessionsOwn()`) calls `genericError` alone.
+
+**On realtime servers before v0.52.0** a refusal echoes the one-byte sequence number of
+the send it answers and names no player. `sendRefused` follows a verified refusal when
+the session sent nothing for another player under that number in the last few seconds
+(`named` false). A busy session reuses a number sooner than that. Then match
 `GenericError::sequence` against the numbers your own sends returned.
 
 | Code | Why | What to do |
@@ -1255,6 +1302,10 @@ about 85 messages a second reuses a number sooner than that. Then match
 
 A send past the player's rate budget has no refusal: it is dropped in silence.
 
+`Stats` counts all of it: `namedRefusalsReceived`, `sendRefusalsNamed`,
+`sendRefusalsNotCarried`, `ownSendsRefused`, and `sendRecordsDropped` (what the session
+forgot of its own sends to stay inside its memory bound).
+
 A refused keepalive is the exception to this table. From realtime servers v0.51.0 a
 keepalive for a carried player (`sendHeartbeat(player, chunk, uuid)`) is accepted only
 where that player's actor update would be. Where the player has no `access`, every
@@ -1263,7 +1314,47 @@ seconds. `handlers.notPresent` is called once for the player, the actor, and the
 `session.notPresent(player, uuid)` returns the report while it stands, and
 `handlers.notPresentEnded` is called once when it ends. `handlers.sendRefused` is not
 called for it. The carry stands. Keep the player's keepalives going at the same rate:
-once access is granted, the next one is accepted within about 6 seconds.
+once access is granted, the next one is accepted within about 6 seconds. From realtime
+servers v0.52.0 the refusal names the player, so the report is made on a busy session
+too.
+
+### When something changes for a carried player
+
+A game server keeps what it read about each player: teams and channels, contacts and
+blocks, communication settings, and app state. 0.98.0 gives it two ways to hear that one
+of them changed, in place of reading every player again on a timer.
+
+**A notice, a moment after the change** (realtime servers v0.52.0). The session asks for
+notices by default (`FleetConfig::playerNotices`, `setPlayerNotices(bool)`), and
+`handlers.playerChanged` is called for a player the session carries:
+
+```cpp
+handlers.playerChanged = [&](const FleetPlayerChanged& change) {
+  // change.what.groups, .contacts, .comm, .appState say what changed.
+  const auto read = api.fleetSessions().readPlayer(appId, tokenOf(change.userId), change.what);
+  if (read.groups) players.setGroups(change.userId, read.teams, read.channels);
+  if (read.contacts) players.setContacts(change.userId, read.contactList, read.blocks);
+  if (read.appState) players.setState(change.userId, read.state);
+};
+```
+
+A notice is delivered only when it verified and names a player the session's table
+holds. A notice can be lost, as any datagram can.
+
+**A question, every few seconds** (Application API v2.97.0).
+`fleetSessions().playerChanges(appId, userIds, since)` answers, for the players named,
+when each of the four things last changed. Call it with the last answer's `asOf` as
+`since`, and read a player again when a time differs from the one you hold. It is the
+backstop behind the notices, and the one way to hear of a change on an older realtime
+server. One call names up to `kPlayerChangesMaxUserIds` players; more are refused before
+any request is made. The ids are user ids as decimal strings
+(`std::to_string(carryResult.userId)`).
+
+**`fleetSessions().readPlayer(appId, playerToken, what)`** reads one player's teams and
+channels, contacts and blocks, and app state as one request, sent with that player's app
+token. The client keeps its own bearer, the org token. `what` chooses what to read, and
+a notice's `what` can be passed as it is. `readPlayer` needs no newer Application API
+than the single reads it replaces.
 
 ### Opening, refreshing, and closing a session
 
@@ -1353,6 +1444,23 @@ refusal `code`, its `retryAfterMs`, and its `message`. For `PLATFORM_BUSY`,
 `ExecReply::platformBusy()` is true and `retryAfterMs()` is the wait. The same holds for
 `exec().connect` and `connectAsDeveloper`.
 
+`callAs` and `vouch` take the player's user id as a `std::uint64_t`. It is the user the
+player's app token signs in: `AppTokenResponse::userId` on the answer that token came in
+(a decimal string; `userIdUint64()` converts it, and `userIdInt64()` gives the signed
+form), or `FleetCarryResult::userId` once the fleet session carries the player (a
+`std::int64_t`).
+
+A call that reaches a hub whose own start failed answers `Unavailable` with
+`ExecReply::startFailed()` true (ck-exec 0.28.0). The hub did not run the call, and the
+platform holds the hub back and tries its start again later. Do not call again at once.
+`exec().instances(appId, {.heldBack = true})` lists the instances the platform holds
+back, and `exec().status(appId)` counts them in `heldBack` (Application API v2.97.0).
+
+For a log line, print `hub->describe()`: the host, whether the connection is a server's,
+whether it is open, and how many topics it subscribes to. It never shows the connect
+token. `lastFailure()` and the reply of a failed call have the connect token taken out
+of any text a transport or a gateway handed back.
+
 A hub sees the first call as `Caller::Org { player: None }` and the second as
 `Caller::Org { player: Some(id) }`. The platform checks that the connection belongs to the
 app's organization. By default it does not check which player a call names: the
@@ -1368,15 +1476,32 @@ refused unless the server has shown that player's pass on its connection, so hol
 org token is not enough to act in the app's hubs as that player.
 
 ```cpp
-// The answer the player's app token came in carries the pass (0.97.1):
-const crowdy::domains::AppTokenResponse token = playerClient.portal().mintAppToken(appId);
+// `signedIn` is a client that holds the player's SESSION token. The answer the player's
+// app token comes in carries the pass (0.97.1) and the player's user id. A server that
+// signs a managed player in with its org token (`mintManagedPlayerToken`) reads the same
+// fields from that answer.
+const crowdy::domains::AppTokenResponse token = signedIn.portal().mintAppToken(appId);
+const std::uint64_t playerUserId = token.userIdUint64().value();
+
 hub->vouch(playerUserId, token.playerPass.valueOrEmpty(), [](crowdy::domains::ExecReply reply) {
   if (reply.passInvalid()) { /* vouch again with the pass of the player's next refresh */ }
 });
 hub->callAs(playerUserId, "player", key, "report", args, [](crowdy::domains::ExecReply reply) {
   if (reply.passRequired()) { /* vouch for the player, then call again */ }
 });
+
+// Later calls for this player (a refresh, playerPass()) go through a client whose bearer
+// is the player's APP token. mintAppToken does not install the token it answers:
+crowdy::CrowdyClient asPlayer(config);
+asPlayer.setToken(token.token);
+const auto refreshed = asPlayer.portal().refresh();   // installs the new token on asPlayer
+hub->vouch(playerUserId, refreshed.playerPass.valueOrEmpty(), onVouched);
 ```
+
+- **`mintAppToken` answers a token and does not install it.** The client that mints
+  keeps its own bearer. To call as the player afterwards (`portal().refresh()`,
+  `portal().playerPass()`), make a client for that player and `setToken(token.token)`.
+  `refresh()` does install the token it answers, on the client it was called on.
 
 - `vouch` is explicit. The SDK never sends it by itself, because a hub server before
   ck-exec 0.27.0 ends a session that sends the frame.
@@ -1389,7 +1514,10 @@ hub->callAs(playerUserId, "player", key, "report", args, [](crowdy::domains::Exe
   called on a client whose bearer is that player's app token.
 - `exec().setCallAsPolicy(appId, true)` turns the requirement on, with a person's session
   that holds `manage_apps`. Turn it on last, after the app's servers vouch.
-  `exec().callAsPolicy(appId)` reads it.
+  `exec().requiresPass(appId)` reads it as a `std::optional<bool>` (0.98.0): no value
+  when the answer did not say, so a missing field never reads as "off".
+  `exec().callAsPolicy(appId)` answers the JSON as it came; read it with
+  `ExecCallAsPolicy::of(answer)`, which makes the same check.
 - A sign-out does not end a pass before its expiry, 30 minutes at most.
 
 ## The session layer: data structures that do the bookkeeping
@@ -1695,6 +1823,24 @@ The installed CMake package follows that policy with `SameMinorVersion`.
 For example, `find_package(CrowdyCPP 0.16 CONFIG REQUIRED)` can select a newer
 `0.16.x` package, but it will not accept `0.17.x`. No compatibility is promised
 between arbitrary `0.x` minors.
+
+`crowdy/version.hpp` (0.98.0) states the version to the program: `crowdy::kVersion`
+(`"0.98.0"`), `kVersionMajor`, `kVersionMinor`, `kVersionPatch`, and the macros
+`CROWDYCPP_VERSION` and `CROWDYCPP_VERSION_MAJOR` / `_MINOR` / `_PATCH`. The umbrella
+header and `crowdy/client.hpp` include it. A CMake consumer also has `CrowdyCPP_VERSION`.
+
+### What an upgrade to 0.98.0 changes
+
+For a game that changes none of its code. [MIGRATION.md](MIGRATION.md) has the detail.
+
+| You use | On an older platform release | On the new one |
+|---|---|---|
+| A fleet session | Realtime servers v0.51.0: nothing you can see. The session advertises two more capability bits, which that server ignores | Realtime servers v0.52.0: `sendRefused` is called for every verified refusal that names a carried player, `genericError` judges a refused heartbeat by its player, and notices arrive (counted, and delivered if you set `playerChanged`) |
+| `voxels().count`, `admin().usage().appGraphqlOperations`, `exec().instances`, `exec().status` | Application API before v2.97.0: **refused with HTTP 400**. Stay on 0.97.1 there | Application API v2.97.0: the same answers with the new fields |
+| `voxels().listByDistance`, `listInRegionCells`, `listInRegionCellsTimed` | Application API before v2.97.0: one extra request, once for each client, then as before | Application API v2.97.0: the answer has `completeThrough` |
+| The kit runtime's calls | ck-exec before 0.28.0: nothing | ck-exec 0.28.0: a call to a hub whose start failed is answered at once and is not sent again |
+| A request answered with an HTTP redirect | The failure's text is `graphql::kRedirectNotFollowed`; the redirect's own body is no longer handed over | The same |
+| A consumer build that finds a libcurl without WebSockets | `find_package(CrowdyCPP)` fails and says why | The same |
 
 ## Server compatibility
 

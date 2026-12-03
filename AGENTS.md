@@ -1386,6 +1386,186 @@ It is not `promote.mjs` itself: the tool's own merge, its edit of the pin in
   (`vouch`, `playerPass()`, the policy calls, and a sign-in that selects `playerPass`).
   CrowdyPy 0.43.0 vendors 0.97.1.
 
+## Named refusals, player notices and Application API v2.97.0 (0.98.0, cks-minecraft-mod MC-36 and MC-37)
+
+0.98.0 mirrors CrowdyJS 18.44.0 (`dev/v18.44.0`, aa13593c). The realtime half was written
+from the wire description in the workspace's project records (`WIRE-v0.52.md`) and from
+CrowdyJS's fixture, never from the realtime servers' source. **0.98.0 stays on dev**: see
+"The pin, and why 0.98.0 cannot be promoted" below. 0.98.1 is the release that leaves dev.
+
+**What needs what.**
+
+| Platform release | On (2026-12-02) | What of 0.98.0 needs it |
+|---|---|---|
+| Realtime servers v0.52.0 | no tier | An 11-byte refusal that names its player (`GenericError::named`, `sendRefused` by name, the not-present report by name) and `FLEET_PLAYER_CHANGED` (`playerChanged`). An older server ignores capability bits 16 and 32 |
+| Application API v2.97.0 | dev (test and prod run v2.96.0) | `fleetSessions().playerChanges`, `usage().orgTokenOperations` (new). **`voxels().count`, `usage().appGraphqlOperations`, `exec().instances`, `exec().status`: these four worked before and are refused HTTP 400 by an older API from 0.98.0 on.** `completeThrough` (the three stored-edits reads fall back), a voxel write refused `PLATFORM_BUSY` |
+| ck-exec 0.28.0 | dev (test and prod run 0.27.0) | `ExecReply::startFailed()` is ever true |
+| nothing newer | | `fleetSessions().readPlayer`, `RequestOptions::bearer`, `ExecConnection::describe`, `ExecCallAsPolicy::of`, `exec().requiresPass`, `AppTokenResponse::userIdUint64`, `crowdy/version.hpp`, the package's libcurl check |
+
+**What an upgrade changes for a caller who touches nothing.** MIGRATION.md's 0.98.0 entry
+and the README's "What an upgrade to 0.98.0 changes" say it for developers; keep the two
+and this list true together.
+
+- On realtime servers v0.51.0: two more capability bits in the advertisement (ignored),
+  and a fleet session drops a type-3 frame that is not 3 or 11 bytes (a v0.51.0 server
+  sends 3). Nothing else. A player's `Connection` reads refusals as before.
+- On realtime servers v0.52.0: both requests are on by default, so `sendRefused` fires for
+  every verified named refusal (through 0.97.1 only when the sequence number could belong
+  to one player, which a busy server rarely saw), also for a player the table no longer
+  holds (`carried` false, `userId` 0); `genericError` gets the same refusals with `named`
+  and `playerGameTokenId` set and `keepalive` judged for that player; `notPresent` is
+  made on a busy session; notices are counted and, with no handler, dropped. 8 more bytes
+  for each refusal and each notice are data out.
+- On an Application API before v2.97.0: the four calls above are refused; the three
+  stored-edits reads make one extra request once for each client (the fallback), then ask
+  without the field.
+- Everywhere: a 3xx's text is `kRedirectNotFollowed` and its own body is gone; a consumer
+  that finds a libcurl without WebSockets fails to configure; the kit runtime does not
+  re-send a call answered `START_FAILED`.
+
+**How the realtime half is built** (commit "A fleet session asks for refusals that name
+their player..."). `Connection::FleetHooks` is where `Connection` hands a fleet session what
+only it reads: `parseFleetRefusal` (3 or 11 bytes exactly, for a fleet session only),
+type 61 in `admitFleetFrame`, and `sent(sequence, player, type, heartbeat)` for the send
+records. **The id of an 11-byte refusal is read only when the frame verified**
+(`e.verified` in the dispatch): an unverified one is delivered exactly as a 3-byte refusal
+with the same sequence and code, and `fleet_v052_test` holds that for every fixture case.
+`FleetSession::onNamedError` is the named path and `onError` keeps the sequence guess for
+three bytes. The send records are 256 rings under `sentMutex_`, each bounded by
+`sendRecordsPerSequence()` (`ceil(players x 2,500 / 256) + 4`; players is `maxPlayers`,
+1,024 at most; the per-player budget constants are in the .cpp and are CrowdyJS's). The
+fixture is `tools/parity/fixtures/fleet-v0.52-frames.json`, CrowdyJS's
+`test/unit/fixtures/fleet-v0.52-frames.json` byte for byte (sha256 `2524bebc...6ac9`):
+re-copy it when CrowdyJS's changes, never edit it here.
+
+**How the Application API half is built.** Nine documents are written in headers because
+the published schema carries v2.96.0: `FleetSessionsAPI::kPlayerChangesDocument`,
+`UsageAPI::kAppGraphqlOperationsDocument` and `kOrgTokenOperationsDocument`,
+`VoxelsAPI::kVoxelUpdateCountDocument`, `kListVoxelUpdatesByDistanceDocument`,
+`kListVoxelUpdatesByDistanceCellsDocument` and `kListVoxelUpdatesByDistanceCellsTimedDocument`,
+`ExecAPI::kExecInstancesDocument` and `kExecAppStatusDocument`. Each is the generated
+document (or CrowdyJS's) plus what v2.97.0 added. `tests/parity/header-documents.test.mjs`
+validates every `R"gql(...)gql"` in `include/crowdy/domains/` against `schema.gql` and holds
+the exact refusals (`NEEDS_V2_97`), so a typo fails there. `FleetPlayerRead` needs nothing
+new and is generated (`operations/fleetSessions/FleetPlayerRead.graphql`, CrowdyJS's query
+with its two fragments written inline, because this repository's operations hold no
+shared fragments for them).
+
+- **The fallback is one rule, `graphql::refusedOnlyForUnknownField`** (`schema_floor.hpp`,
+  CrowdyJS `src/schema-floor.ts`): every error `GRAPHQL_VALIDATION_FAILED` with graphql's
+  own sentence for that field on that type (a suggestion may follow after a space), on a
+  400 or a 200. `VoxelsAPI::storedEdits` asks with the header document, and on that
+  refusal with the generated one, and remembers in `completeThroughServed_` (a
+  `shared_ptr<atomic<bool>>`, because an async completion can outlive the API object; the
+  async path holds the GraphQL client weakly so that no cycle forms). Any other refusal is
+  the caller's, sent once, nothing remembered. Do not widen the rule: a wider one would
+  hide a real refusal behind a second request.
+- **A new field on a call a game makes at run time gets a fallback; a new field on an
+  operator's or a developer's read gets a floor** (count, the usage calls, instances,
+  status: CrowdyJS made the same choice). Say the floor in the header, MIGRATION, the
+  README table and `docs/compatibility.md`.
+- `readPlayer` sends `RequestOptions::bearer`, which `buildHttpRequest` reads in place of
+  the client's token. Nothing is stored and `AuthState` is not touched; the
+  WRONG_DATACENTER retry keeps the attempt's own Authorization, as before.
+- `session::ChunkStore` still uses the generated cells-timed document, without
+  `completeThrough` (CrowdyJS's ChunkStore reads it). Left for a follow-up.
+
+**No redirect, and nothing printed shows a token.** `interpret()` in `graphql_client.cpp`
+reads a 3xx first, from any transport, as `Http` with `kRedirectNotFollowed` as body and
+message, and never parses what it carried. Both libcurl transports set
+`CURLOPT_FOLLOWLOCATION 0`. A caller's transport must hand the 3xx back (`http.hpp`,
+`websocket.hpp`); the client cannot see a redirect a transport followed by itself. The
+one place a credential could reach text was a hub connection: its URL ends in the connect
+token, and a transport's error, a gateway's refusal or a close reason can quote it.
+`ExecConnection::Impl::withoutTokenLocked` takes the token out (raw and as the URL carries
+it) in `loseLocked` and `onAccessEndedClose`, which every such text passes through, and
+`describe()` is the line to log. The SDK's own log lines name addresses by
+`graphql::addressKey` and game token ids, never a token. Subscriptions carry the Bearer
+in `connection_init`, not in a URL. **A new message built from something a transport or a
+server said goes through the same scrub if the connection holds a secret.**
+
+**The package refuses a libcurl without WebSockets** (`cmake/CrowdyCurlWebSocketCheck.cmake`,
+included by `CrowdyCPPConfig.cmake.in` when the build had the transport;
+`tests/cmake/curl_websocket_check_test.cmake` is its ctest). It knows the version always
+and the protocols only when FindCURL does, so the run-time check and the client's error
+log stay. `CROWDY_ALLOW_CURL_WITHOUT_WEBSOCKETS=ON` makes it a warning. CI's Linux image
+has libcurl 8.5, so its builds have no curl WebSocket transport and the check is inert
+there; it was exercised on the builder against `~/.local/opt/curl-ws` and the system's.
+
+**`crowdy/version.hpp` is written by hand** and `release-version-agreement.test.mjs` holds
+it to `project(CrowdyCPP VERSION ...)`: a version bump now touches CMakeLists.txt,
+package.json, package-lock.json (twice), `tests/consumer/CMakeLists.txt`, the Opus job in
+`.github/workflows/ci.yml` (for a minor), and that header.
+
+### The pin, and why 0.98.0 cannot be promoted
+
+The pin is CrowdyJS 18.44.0, the release this one mirrors, as 0.96.0 pinned 18.42.0. The
+alternative (stay on 18.43.0 with everything native first) would have listed every new
+surface as a native-first entry, each of which goes stale at the next pin, with nothing
+checking them against the source they mirror. With 18.44.0 the gate checks the surface for real, and the only thing
+ahead of the snapshot is the schema: CrowdyJS copies the Application API's dev schema
+(v2.97.0) and `schema.gql` is the published one (v2.96.0, `npm run schema:drift` says
+current). The 23 differences are a dated `SCHEMA_BASELINE` group, all covered.
+
+So 0.98.0 cannot leave dev, for two reasons that are one fact seen twice: test and prod
+have CrowdyJS 18.43.0 (`promote.mjs` re-pins to the destination's tag, and against 18.43.0
+the dated group and the 18.44.0 surfaces are stale), and Application API v2.97.0 is not
+there. The simulation of 2026-12-02 is recorded at the end of this section.
+
+### What to do when the published schema has v2.97
+
+That is 0.98.1, the release that is promoted. It needs the docs site (prod) to serve the
+SDL of Application API v2.97.0, and CrowdyJS 18.44.0 (or later) on the destination tier.
+
+1. `npm run schema:drift` says the snapshot is behind. `npm run schema:sync`, then
+   `npm run codegen`. `tests/parity/header-documents.test.mjs` now FAILS, on purpose: its
+   list names refusals that no longer happen.
+2. Move each of the nine documents to `operations/`:
+   - `PlayerChanges` into `operations/fleetSessions/` and `OrgTokenOperations` into
+     `operations/usage/` (new operations; copy CrowdyJS's files).
+   - `AppGraphqlOperations`, `VoxelUpdateCount`, `ExecInstances` and `ExecAppStatus`
+     replace the operations of the same name: add what the header document has.
+   - The three stored-edits reads need BOTH documents, for the fallback, and the fallback
+     sends the same operation name, so `operations/` can hold only one of each pair. Add
+     `completeThrough` to the three operations under `operations/voxels/` (the generated
+     documents are then the ones that ask with the field), and write the three documents
+     WITHOUT it in the header as the fallback's (today's generated text). They validate
+     against every schema, so list them in `header-documents.test.mjs` as the fallback's
+     documents, which its third test must let through. In `VoxelsAPI` swap the two
+     arguments of `storedEdits` / `storedEditsAsync`, and in `api_v297_test` the two
+     columns of `testEachHeaderDocumentIsTheGeneratedOnePlusTheField`.
+3. Alias each header constant to its generated document (`= gen::...`), as
+   `PortalAPI::kPlayerPassDocument` is, and compare each generated document with
+   `git show dev/v0.98.0:<header>` byte for byte. A difference in whitespace changes
+   nothing for the API; say it in MIGRATION if there is one.
+4. Empty `NEEDS_V2_97`: nothing in a header is refused by the published schema any more.
+5. Delete the dated group of 2026-12-02 from `SCHEMA_BASELINE` (the gate says each entry
+   is stale) and leave the note that it was there, as the earlier groups have.
+6. Re-pin if CrowdyJS moved, rewrite the matrix
+   (`schema differences=0 portable gaps=0 unclassified=0 stale=0`), `docs/compatibility.md`
+   by hand, a patch version (the list under "`crowdy/version.hpp`" above).
+7. Simulate the promotion ("Before a release is pushed, check that it can be promoted",
+   above) against the CrowdyJS of test and of prod. It passes only when both tiers have
+   CrowdyJS 18.44.0 or later.
+8. Before promoting to a tier, that tier's Application API must be v2.97.0: four calls
+   are refused on an older one. Check `deployed-versions.sh --tier <tier>`.
+
+### What is left after 0.98.0
+
+- Nothing here has run against realtime servers v0.52.0 (on no tier): the proof is the
+  fixture, the loopback tests and four mutations. The mod team's test on dev is the first
+  live run.
+- `playerChanges`, `readPlayer`, `orgTokenOperations`, the instance filter and
+  `completeThrough` have not run against a tier from this SDK.
+- `session::ChunkStore` does not read `completeThrough`.
+- Hub calls still have no blocking form and the SDK has two error styles in one flow
+  (the live run's points 3 and 4): not changed here.
+- cks-docs has no CrowdyCPP page for any of this yet.
+- This pass touched `.github/workflows/ci.yml` (the Opus job's `find_package(CrowdyCPP 0.98`),
+  a CODEOWNERS path, as every minor bump does, and the request path
+  (`graphql_client.cpp`, `websocket_curl.cpp`, `exec.cpp`): the pull request carries a
+  `## security-review` heading for the review.
+
 ## libcurl WebSockets on Windows (0.95.1)
 
 `src/graphql/websocket_curl.cpp` includes `curl/curl.h`, which includes `windows.h`

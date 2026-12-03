@@ -1,5 +1,160 @@
 # CrowdyCPP migration notes
 
+## 0.98.0 A refusal names its player, notices of a carried player's change, and Application API v2.97.0
+
+Pinned to CrowdyJS 18.44.0, which carries the same. This is the SDK's part of cks-minecraft-mod MC-36 and MC-37.
+What each part needs from the platform:
+
+- **Realtime servers v0.52.0** for a refusal that names its player and for the notices. It was on no tier when
+  this was written, on December 2, 2026. An older realtime server ignores both requests, and the session works
+  as 0.97.1's does.
+- **Application API v2.97.0** for `fleetSessions().playerChanges`, `admin().usage().orgTokenOperations`, the
+  held-back instances, `completeThrough`, and `newestCreatedAt`. It has been on dev since December 2, 2026;
+  test and production run v2.96.0.
+- **ck-exec 0.28.0** for a hub that answers `START_FAILED`. On dev since December 2, 2026; test and production
+  run 0.27.0.
+- **Nothing newer** for `fleetSessions().readPlayer`, `RequestOptions::bearer`, `ExecConnection::describe`,
+  `ExecCallAsPolicy::of`, `exec().requiresPass`, and `crowdy/version.hpp`.
+
+**0.98.0 stays on dev.** The published schema this SDK generates from carries Application API v2.96.0, so the
+documents that select what v2.97.0 added are written in headers and the parity matrix lists 23 schema
+differences as covered. 0.98.1 follows when the published schema carries v2.97.0, and is the release that
+reaches test and production.
+
+### Your code needs a change in two cases
+
+- **It calls `voxels().count`, `admin().usage().appGraphqlOperations`, `exec().instances`, or `exec().status`
+  against an Application API before v2.97.0.** From 0.98.0 those four select fields that v2.97.0 added, and an
+  earlier Application API refuses the request with HTTP 400. Stay on 0.97.1 there until that Application API is
+  v2.97.0. (`voxels().count` needed v2.95.0 before; the other three needed nothing newer than v2.85.0.)
+- **It reads `GraphQLOutcome::body` of a request that was answered with an HTTP redirect.** The body is now
+  `graphql::kRedirectNotFollowed`, and the redirect's own body is not handed over. See "No redirect" below.
+
+A consumer build may also stop configuring: see "The package refuses a libcurl without WebSockets" below.
+
+### What changes for a game server that upgrades and touches nothing
+
+**On realtime servers v0.51.0, nothing you can see.**
+
+- The session's capabilities advertisement carries two more bits (16 and 32). That server ignores them.
+- A fleet session reads a refusal of exactly 3 or 11 bytes. A type-3 frame of another length is dropped and
+  counted as malformed; a v0.51.0 server sends only 3 bytes.
+- `genericError`, `sendRefused`, `notPresent`, and every send behave as in 0.97.1. `sendRefused` still needs a
+  sequence number that names one carried player.
+
+**On realtime servers v0.52.0, a session that changes nothing is told more.** Both requests are on by default.
+
+- Every refusal for a carried player's send is 11 bytes and names the player. It is 8 bytes more data out for
+  each refusal.
+- **`sendRefused` is called for every verified refusal that names a player**, whatever the session's send rate.
+  Through 0.97.1 it was called only when the sequence number could belong to one player, which a busy server
+  rarely saw. A handler that does work for each call now does it more often. It is also called for a player the
+  session's table no longer holds (`carried` false, `userId` 0): do not carry again on those.
+- `genericError` is called for the same refusals as before, with `GenericError::named` true and
+  `playerGameTokenId` set, and `keepalive` true when the refused send was that player's heartbeat (before, it
+  was judged by the sequence number alone).
+- `notPresent` is made on a busy session too: a heartbeat refused `UNAUTHORIZED` is matched by its player.
+- **Notices arrive.** With no `playerChanged` handler they are counted (`Stats::playerNoticesReceived`) and
+  dropped. Each is a datagram of data out.
+- To keep 0.97.1's behaviour exactly, set `FleetConfig::namedRefusals = false` and `playerNotices = false`.
+
+**On Application API v2.96.0 with 0.98.0**, the four calls above are refused, and the three stored-edits reads
+make one extra request, once for each client (see `completeThrough` below). Everything else is as before.
+
+### Realtime servers v0.52.0
+
+- **`FleetConfig::namedRefusals` and `playerNotices`** (both true) ask for `FLEET_NAMED_REFUSAL` (capability
+  bit 16) and `FLEET_PLAYER_NOTICES` (bit 32). `FleetSession::setNamedRefusals(bool)` and
+  `setPlayerNotices(bool)` change them on a live session and advertise at once; `namedRefusals()` and
+  `playerNotices()` read them. `ClientCapability::kFleetNamedRefusal` and `kFleetPlayerNotices` are the bits.
+- **A refusal of 11 bytes names its player** (`wire::parseFleetRefusal`, `wire::kNamedGenericErrorSize`): the 3
+  bytes of before, then the player's game token id. The session reads the id only from a frame that verified.
+  An unverified 11-byte refusal is delivered exactly as a 3-byte one with the same sequence number and code.
+- **`GenericError`** gains `named` and `playerGameTokenId`, with `namesPlayer()` and `sessionsOwn()` (a named
+  refusal of the session's own message, id 0).
+- **`FleetSendRefused`** gains `named`, `carried`, `heartbeat`, `messageType`, `unauthorized()`, and
+  `actorUpdate()`. The README's table says what each means. `unauthorized() && carried && actorUpdate()` is the
+  sign that the realtime server no longer counts the player as carried here: carry again.
+- **`FleetHandlers::playerChanged`** is called with `FleetPlayerChanged { playerGameTokenId, userId, what }` for
+  `FLEET_PLAYER_CHANGED` (61). `what.groups`, `contacts`, `comm`, and `appState` say what changed, and
+  `what.raw` is the byte as sent. Only a notice that verified and names a player the table holds is delivered.
+  The session reads nothing again by itself.
+- **`FleetSession::Stats`** gains `namedRefusalsReceived`, `sendRefusalsNotCarried`, `ownSendsRefused`,
+  `playerNoticesReceived`, `playerNoticesIgnored`, and `sendRecordsDropped`.
+- **What the session remembers of its sends is bounded.** For each sequence number it keeps a fixed number of
+  records that follows `FleetConfig::maxPlayers`, forgets the oldest past that, and counts each one forgotten
+  in `sendRecordsDropped`. A refusal of a forgotten send still names its player; only `messageType` is empty.
+
+### Application API v2.97.0
+
+- **`fleetSessions().playerChanges(appId, userIds, since)`** (`playerChangesAsync`) answers
+  `PlayerChanges { asOf, players }`: for each player named that has a time to answer, when their teams and
+  channels, contacts and blocks, communication settings, and app state last changed. Pass the last answer's
+  `asOf` as `since`. A call names up to `kPlayerChangesMaxUserIds` players; more are refused before any request
+  (`INVALID_ARGUMENT`; `Errc::InvalidArgument` in the async form), and the message names the count and no id.
+- **`fleetSessions().readPlayer(appId, playerToken, what)`** (`readPlayerAsync`) reads a player's teams and
+  channels, contacts and blocks, and app state, and the communication settings on request, as one request sent
+  with that player's app token. It answers `FleetPlayerRead { teams, channels, contactList, blocks,
+  commSettings, state }`. The client's own bearer is not changed. `what` is a `FleetPlayerReadSelection`, and a
+  notice's `what` converts to it.
+- **`graphql::RequestOptions::bearer`** sends one request with another Bearer token than the client's own.
+- **`completeThrough` on the stored-edits reads.** `voxels().listByDistance`, `listInRegionCells`, and
+  `listInRegionCellsTimed` (and `listInRegion`, which calls the first) select it, and
+  `VoxelsAPI::completeThroughOf(page)` reads it as an optional string. **The reads keep working on an older
+  Application API:** when the API refuses the request for that field alone, the client asks once more without
+  it, answers `completeThrough` as null, and asks without it from then on (`voxels().completeThroughServed()`
+  is false). Any other refusal is yours, sent once. `session::ChunkStore` reads as before, without the field.
+- **`voxels().count`** answers `newestCreatedAt`.
+- **`admin().usage().appGraphqlOperations`** takes `to` and answers `calls` in each row. Read `calls` for the
+  number of calls. **`admin().usage().orgTokenOperations(orgId, options)`** is new: what your servers called
+  with your org tokens, by operation, with the calls and the errors.
+- **`exec().instances(appId, filter)`** takes an `ExecInstancesFilter { heldBack, nodeType, key }`, and each
+  instance answers `heldBackSince`, `startFailures`, `nextStartAt`, `erasuresWaiting`, `lastStartFuel`,
+  `lastStartFuelLimit`, `lastSnapshotFuel`, `lastSnapshotBytes`, and `fuelPerCall`. **`exec().status`** answers
+  `heldBack { count, erasuresWaiting, instances }`.
+- **A refused voxel write.** From v2.97.0 `voxels().update`, `voxels().rollback`, and `chunks().update` can be
+  refused `PLATFORM_BUSY` with nothing written. `graphql::platformBusyOf` reads it, as it reads every busy
+  refusal. The SDK never sends a write again by itself.
+
+### ck-exec 0.28.0
+
+- **`ExecReply::startFailed()`** (and `kit::KitReply::startFailed()`) is true only for an `Unavailable` reply
+  whose message starts `START_FAILED: `: the call reached a hub whose own start failed. The hub did not run
+  the call and the platform holds it back. `ExecConnection` never sent a replied call again. The kit runtime,
+  which sends a call with an action id again on `Unavailable`, does not send this one again.
+
+### What the live run of 0.97.1 found
+
+- **The package refuses a libcurl without WebSockets.** `find_package(CrowdyCPP)` finds libcurl again in your
+  project. When it finds one older than 8.13, or one that says it has no `ws` and `wss`, and the SDK was built
+  with the WebSocket transport, the package is not found and the message names what it found. Before, the
+  program linked and had no transport for hub connections and subscriptions at run time. Pass the same
+  `CMAKE_PREFIX_PATH` (or `CURL_INCLUDE_DIR` and `CURL_LIBRARY`) the SDK was built with, or
+  `-DCROWDY_ALLOW_CURL_WITHOUT_WEBSOCKETS=ON` when the program sets `ClientConfig::webSocketTransport` itself.
+  `graphql::curlWebSocketTransportBuilt()` is new, and a `CrowdyClient` that starts without a transport its
+  build has logs an error.
+- **The policy calls have a checked reader.** `ExecCallAsPolicy::of(answer)` answers a policy only when the
+  answer states one, and `exec().requiresPass(appId)` (`requiresPassAsync`) answers `std::optional<bool>`.
+  `callAsPolicy` and `setCallAsPolicy` keep their signatures and answer the JSON as it came, where
+  `["requiresPass"].asBool()` is false for a missing field.
+- **`AppTokenResponse::userIdUint64()`** answers the user id as `callAs` and `vouch` take it.
+- **`crowdy/version.hpp`**: `crowdy::kVersion`, `kVersionMajor`, `kVersionMinor`, `kVersionPatch`, and the
+  `CROWDYCPP_VERSION` macros.
+- **The README's pass example** minted on a client and then called as the player on it. `mintAppToken` answers
+  a token and does not install it; the example now makes a client for the player.
+
+### No redirect, and nothing printed shows a token
+
+- **No transport follows an HTTP redirect.** The HTTP transport followed none since 0.96.0; the WebSocket
+  transport now says so too. A 3xx from any transport, one you supply included, is a failure of kind `Http`
+  with the 3xx as `httpStatus` and `graphql::kRedirectNotFollowed` as `body` and `errorMessage`. What the
+  redirect carried is not read, so a refusal inside it does not move the client. A transport you supply must
+  hand a 3xx back as the response it is: the client cannot see a redirect that a transport followed by itself.
+- **`ExecConnection::describe()`** is the connection in one line for a log, without the connect token.
+  `lastFailure()` and the reply of a failed call have the connect token taken out of any text a transport or a
+  gateway handed back. A WebSocket transport you supply is handed a URL that ends in the connect token: keep
+  that URL out of your logs.
+
 ## 0.97.1 Every token answer carries the player's pass, and Application API v2.96.0
 
 Pinned to CrowdyJS 18.43.0, which carries the player pass and selects the same fields. **The calls that answer

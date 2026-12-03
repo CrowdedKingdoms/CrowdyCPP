@@ -1458,8 +1458,9 @@ back, and `exec().status(appId)` counts them in `heldBack` (Application API v2.9
 
 For a log line, print `hub->describe()`: the host, whether the connection is a server's,
 whether it is open, and how many topics it subscribes to. It never shows the connect
-token. `lastFailure()` and the reply of a failed call have the connect token taken out
-of any text a transport or a gateway handed back.
+token. `lastFailure()`, the reply of a failed call, and the reason an `onAccessEnded`
+listener is told have the connect token taken out of any text a transport or a gateway
+handed back.
 
 A hub sees the first call as `Caller::Org { player: None }` and the second as
 `Caller::Org { player: Some(id) }`. The platform checks that the connection belongs to the

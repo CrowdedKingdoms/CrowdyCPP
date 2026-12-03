@@ -151,8 +151,9 @@ make one extra request, once for each client (see `completeThrough` below). Ever
   redirect carried is not read, so a refusal inside it does not move the client. A transport you supply must
   hand a 3xx back as the response it is: the client cannot see a redirect that a transport followed by itself.
 - **`ExecConnection::describe()`** is the connection in one line for a log, without the connect token.
-  `lastFailure()` and the reply of a failed call have the connect token taken out of any text a transport or a
-  gateway handed back. A WebSocket transport you supply is handed a URL that ends in the connect token: keep
+  `lastFailure()`, the reply of a failed call, and the reason an `onAccessEnded` listener is told have the
+  connect token taken out of any text a transport or a gateway handed back, in whatever form the URL carried
+  it (as it is, or percent-encoded with digits of either case). A WebSocket transport you supply is handed a URL that ends in the connect token: keep
   that URL out of your logs.
 
 ## 0.97.1 Every token answer carries the player's pass, and Application API v2.96.0

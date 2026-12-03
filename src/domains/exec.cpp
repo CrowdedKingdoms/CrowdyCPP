@@ -560,17 +560,44 @@ class ExecConnection::Impl : public std::enable_shared_from_this<Impl> {
   /// gateway says of a failed connection becomes lastFailure() and the reply of every
   /// waiting call, which a game logs; the URL the transport was handed ends in the token,
   /// and a transport's error may quote that URL.
+  ///
+  /// The token is found in every form a URL can carry it in: each of its bytes as it is,
+  /// or percent-encoded with hex digits of either case, in any mix. This SDK sends the
+  /// upper-case form; a proxy or a gateway that rewrites or logs the URL may hand back
+  /// lower-case digits (`%2f`), or encode a byte this SDK left alone.
   std::string withoutTokenLocked(std::string text) const {
     static constexpr std::string_view kPlaceholder = "[connect token]";
-    // The token as it is and as the URL carries it. They are the same for a token of
-    // unreserved characters: once is enough, and a second pass would read the placeholder.
-    const std::string encoded = queryValue(endpoint_.token);
-    for (const std::string& secret : {endpoint_.token, encoded == endpoint_.token ? std::string() : encoded}) {
-      if (secret.empty()) continue;
-      for (std::size_t at = text.find(secret); at != std::string::npos;
-           at = text.find(secret, at + kPlaceholder.size())) {
-        text.replace(at, secret.size(), kPlaceholder);
+    const std::string& token = endpoint_.token;
+    if (token.empty()) return text;
+    const auto hex = [](char c) -> int {
+      if (c >= '0' && c <= '9') return c - '0';
+      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+      return -1;
+    };
+    // Where a copy of the token that starts at `from` ends, or npos when none starts there.
+    const auto endOfToken = [&](std::size_t from) -> std::size_t {
+      std::size_t at = from;
+      for (const char byte : token) {
+        if (at < text.size() && text[at] == byte) {
+          at += 1;
+        } else if (at + 2 < text.size() && text[at] == '%' && hex(text[at + 1]) >= 0 && hex(text[at + 2]) >= 0 &&
+                   static_cast<char>(hex(text[at + 1]) * 16 + hex(text[at + 2])) == byte) {
+          at += 3;
+        } else {
+          return std::string::npos;
+        }
       }
+      return at;
+    };
+    for (std::size_t at = 0; at < text.size();) {
+      const std::size_t end = endOfToken(at);
+      if (end == std::string::npos) {
+        at += 1;
+        continue;
+      }
+      text.replace(at, end - at, kPlaceholder);
+      at += kPlaceholder.size();  // past the placeholder: it is never read as a token
     }
     return text;
   }
@@ -974,15 +1001,17 @@ class ExecConnection::Impl : public std::enable_shared_from_this<Impl> {
       open_ = false;
       dialing_ = false;
       reconnectDue_ = false;
-      const std::string why =
-          reason.empty() ? "the host ended the session: access ended" : withoutTokenLocked(reason);
+      // What the gateway said, without the connect token: for the listeners too, whose
+      // handler is where an application logs why a player's session ended.
+      const std::string said = withoutTokenLocked(reason);
+      const std::string why = said.empty() ? "the host ended the session: access ended" : said;
       lastFailure_ = ExecReply{ExecStatus::Denied, why};
       failAllLocked(run, why, ExecStatus::Denied);
       for (auto& w : waiters_) run.push_back([w] { w(Errc::Rejected); });
       waiters_.clear();
       for (const auto& entry : accessEndedListeners_) {
         const auto& l = entry.second;
-        run.push_back([l, reason] { l(reason); });
+        run.push_back([l, said] { l(said); });
       }
     }
     cv_.notify_all();

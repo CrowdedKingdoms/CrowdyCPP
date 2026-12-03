@@ -1477,9 +1477,16 @@ message, and never parses what it carried. Both libcurl transports set
 `websocket.hpp`); the client cannot see a redirect a transport followed by itself. The
 one place a credential could reach text was a hub connection: its URL ends in the connect
 token, and a transport's error, a gateway's refusal or a close reason can quote it.
-`ExecConnection::Impl::withoutTokenLocked` takes the token out (raw and as the URL carries
-it) in `loseLocked` and `onAccessEndedClose`, which every such text passes through, and
-`describe()` is the line to log. The SDK's own log lines name addresses by
+`ExecConnection::Impl::withoutTokenLocked` takes the token out in `loseLocked` and
+`onAccessEndedClose`, which every such text passes through, and `describe()` is the line
+to log. It finds the token in every form a URL can carry it in: each byte as it is or
+percent-encoded, with hex digits of either case, in any mix (a proxy may hand back `%2f`
+where this SDK sent `%2F`, or encode a byte this SDK left alone). **Every way that text
+leaves the class takes the scrubbed copy: `lastFailure_`, the replies of the pending
+calls, and the `onAccessEnded` listeners.** The security review of 0.98.0 found the
+listeners were handed the raw close reason (low; fixed before the merge):
+a new place that hands a gateway's or a transport's words to the application starts from
+`withoutTokenLocked`, never from the event. The SDK's own log lines name addresses by
 `graphql::addressKey` and game token ids, never a token. Subscriptions carry the Bearer
 in `connection_init`, not in a URL. **A new message built from something a transport or a
 server said goes through the same scrub if the connection holds a secret.**

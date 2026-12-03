@@ -396,6 +396,8 @@ class ExecConnection {
   /// connect again only once they hold access again, with a fresh connect token
   /// (`ExecAPI::connect` mints one; the host refuses one minted before the cut for 90 s).
   /// The id removes it (`removeListener`).
+  /// The reason is the gateway's close reason with this connection's connect token taken
+  /// out of it (0.98.0), as lastFailure() has it; empty when the gateway gave none.
   std::uint64_t onAccessEnded(std::function<void(std::string reason)> listener);
   /// Stops the listener `onReconnect` or `onAccessEnded` returned. An unknown id does nothing.
   void removeListener(std::uint64_t id);

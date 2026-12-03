@@ -2363,7 +2363,7 @@ void testNothingPrintedShowsTheConnectToken() {
     CHECK(until(*dispatcher, [&] { return conn->connected(); }));
     CHECK(conn->describe().find("open=true") != std::string::npos);
     std::optional<std::string> ended;
-    conn->onAccessEnded([&](std::string) {});
+    conn->onAccessEnded([&](std::string reason) { ended = std::move(reason); });
     std::optional<ExecReply> r;
     conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
     CHECK(until(*dispatcher, [&] { return last(transport->at(0), 0x01).has_value(); }));
@@ -2372,9 +2372,86 @@ void testNothingPrintedShowsTheConnectToken() {
     closed.close.code = kExecCloseAccessEnded;
     closed.close.reason = "access ended for " + inUrl;
     transport->at(0)->emit(closed);
-    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK(until(*dispatcher, [&] { return r.has_value() && ended.has_value(); }));
     CHECK(!shows(r->message()));
     CHECK(conn->lastFailure().has_value() && !shows(conn->lastFailure()->message()));
+    // The listener is where an application logs why a session ended: it is told the same
+    // text, and never the token (the security review of 0.98.0, low).
+    CHECK(!shows(*ended));
+    CHECK_EQ(*ended, std::string("access ended for [connect token]"));
+  }
+
+  // A gateway that gives no reason: the listener is told an empty one, as before.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    transport->at(0)->open();
+    CHECK(until(*dispatcher, [&] { return conn->connected(); }));
+    std::optional<std::string> ended;
+    conn->onAccessEnded([&](std::string reason) { ended = std::move(reason); });
+    WebSocketEvent closed;
+    closed.kind = WebSocketEventKind::Close;
+    closed.close.code = kExecCloseAccessEnded;
+    transport->at(0)->emit(closed);
+    CHECK(until(*dispatcher, [&] { return ended.has_value(); }));
+    CHECK(ended->empty());
+    CHECK_EQ(conn->lastFailure()->message(), std::string("the host ended the session: access ended"));
+  }
+
+  // Every form a URL can carry the token in: this SDK's upper-case percent-encoding, a
+  // proxy's lower-case one, a mix of the two, a byte encoded that this SDK left alone, and
+  // the whole token encoded. Each reaches the listener, the reply and lastFailure() scrubbed.
+  {
+    const std::vector<std::string> forms = {
+        token,                                                    // tok/secret+value=
+        "tok%2Fsecret%2Bvalue%3D",                                // as this SDK sends it
+        "tok%2fsecret%2bvalue%3d",                                // lower-case digits
+        "tok%2fsecret%2Bvalue%3d",                                // mixed
+        "tok/secret%2bvalue=",                                    // partly encoded
+        "%74ok%2Fs%65cret%2Bvalu%65%3D",                          // an unreserved byte encoded
+        "%74%6f%6b%2f%73%65%63%72%65%74%2b%76%61%6c%75%65%3d",    // every byte, lower case
+        "%74%6F%6B%2F%73%65%63%72%65%74%2B%76%61%6C%75%65%3D",    // every byte, upper case
+    };
+    for (const std::string& form : forms) {
+      auto transport = std::make_shared<FakeTransport>();
+      auto dispatcher = std::make_shared<graphql::Dispatcher>();
+      auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+      CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+      transport->at(0)->open();
+      CHECK(until(*dispatcher, [&] { return conn->connected(); }));
+      std::optional<std::string> ended;
+      conn->onAccessEnded([&](std::string reason) { ended = std::move(reason); });
+      std::optional<ExecReply> r;
+      conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+      CHECK(until(*dispatcher, [&] { return last(transport->at(0), 0x01).has_value(); }));
+      WebSocketEvent closed;
+      closed.kind = WebSocketEventKind::Close;
+      closed.close.code = kExecCloseAccessEnded;
+      closed.close.reason = "closed ?token=" + form + "&x=1 twice " + form;
+      transport->at(0)->emit(closed);
+      CHECK(until(*dispatcher, [&] { return r.has_value() && ended.has_value(); }));
+      const std::string expected = "closed ?token=[connect token]&x=1 twice [connect token]";
+      CHECK_EQ(*ended, expected);
+      CHECK_EQ(r->message(), expected);
+      CHECK_EQ(conn->lastFailure()->message(), expected);
+    }
+    // What is not the token stays: a shorter prefix, a percent sign that encodes another
+    // byte, and a percent sign with no digits after it at the end of the text.
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    WebSocketEvent failed;
+    failed.kind = WebSocketEventKind::Error;
+    failed.error.message = "tok/secre tok%2Gsecret%2Bvalue%3D tok%2Fsecret%2Bvalue%3E 100% tok%2";
+    transport->at(0)->emit(failed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK_EQ(r->message(), std::string("tok/secre tok%2Gsecret%2Bvalue%3D tok%2Fsecret%2Bvalue%3E 100% tok%2"));
+    conn->close();
   }
 
   // A token that is part of the placeholder itself does not loop.

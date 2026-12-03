@@ -1487,8 +1487,13 @@ server said goes through the same scrub if the connection holds a secret.**
 **The package refuses a libcurl without WebSockets** (`cmake/CrowdyCurlWebSocketCheck.cmake`,
 included by `CrowdyCPPConfig.cmake.in` when the build had the transport;
 `tests/cmake/curl_websocket_check_test.cmake` is its ctest). It knows the version always
-and the protocols only when FindCURL does, so the run-time check and the client's error
-log stay. `CROWDY_ALLOW_CURL_WITHOUT_WEBSOCKETS=ON` makes it a warning. CI's Linux image
+and the protocols only sometimes, so the run-time check and the client's error log stay.
+**FindCURL's protocol list is pkg-config's, and pkg-config answers for the libcurl it
+knows:** with `CURL_INCLUDE_DIR` and `CURL_LIBRARY` at `~/.local/opt/curl-ws`, the list
+was still the system's 8.5.0's, and the first version of this check refused a consumer
+that linked the right libcurl. `crowdy_curl_known_protocols` takes the list only from
+curl's own CMake package (`CURL_CONFIG`) or when pkg-config's libcurl has the version and
+the directory of the library that was found. `CROWDY_ALLOW_CURL_WITHOUT_WEBSOCKETS=ON` makes it a warning. CI's Linux image
 has libcurl 8.5, so its builds have no curl WebSocket transport and the check is inert
 there; it was exercised on the builder against `~/.local/opt/curl-ws` and the system's.
 

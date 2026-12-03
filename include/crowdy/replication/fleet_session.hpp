@@ -298,7 +298,10 @@ struct FleetSendRefused {
 /// Application API, with the player's token (domains::FleetSessionsAPI::readPlayer takes
 /// `what` as it is).
 struct FleetPlayerChanged {
-  /// What changed. Several may be set.
+  /// What changed. Several may be set, and some come together: for a change of contacts,
+  /// blocks or communication settings the realtime servers are told that one of them
+  /// changed and not which, so `contacts` and `comm` are both set. Read what every set flag
+  /// names.
   struct What {
     /// The player's teams and channels: memberships and roles.
     bool groups = false;
@@ -854,6 +857,10 @@ class FleetSession {
   /// It has no answer and is safe to repeat; one that is lost leaves the carry until the
   /// player idles out or is carried elsewhere. NotConnected, with the player out of the
   /// table and nothing sent, while the session is not connected.
+  ///
+  /// The id is sent as it is given. A release that names no player (an id of 0) is one the
+  /// realtime server refuses INVALID_REQUEST as the session's own message
+  /// (GenericError::sessionsOwn()); pass the gameTokenId the player was carried under.
   Status release(std::int64_t playerGameTokenId);
 
   /// True when the server confirmed a carry of this gameTokenId and nothing ended it.

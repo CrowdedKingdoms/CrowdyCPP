@@ -31,7 +31,7 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
-**v0.98.0: a refusal names its player, a game server is told when a carried player changes, and Application API v2.97.0.** A fleet session asks the realtime server for refusals that name the player they are for and for a notice when something changes for a carried player (realtime servers v0.52.0, which is on no tier yet; an older server ignores both requests). `FleetHandlers::sendRefused` then names the player whatever the session's send rate, and `FleetHandlers::playerChanged` says what changed. `fleetSessions().playerChanges` asks the same of the Application API for many players in one call, and `fleetSessions().readPlayer` reads one player's teams, channels, contacts, blocks, and app state in one request with that player's token. The stored-edits reads answer `completeThrough`, `voxels().count` answers `newestCreatedAt`, `exec().instances` takes a filter and lists the instances the platform holds back, and `ExecReply::startFailed()` reads a hub whose own start failed. Four calls need Application API v2.97.0 from this release on (`voxels().count`, `admin().usage().appGraphqlOperations`, `exec().instances`, `exec().status`); it is on dev, and test and production run v2.96.0. Parity pinned to CrowdyJS 18.44.0. See [What an upgrade to 0.98.0 changes](#what-an-upgrade-to-0980-changes) and [MIGRATION.md](MIGRATION.md).
+**v0.98.0: a refusal names its player, a game server is told when a carried player changes, and Application API v2.97.0.** A fleet session asks the realtime server for refusals that name the player they are for and for a notice when something changes for a carried player (realtime servers v0.52.0, on dev since December 3, 2026; an older server ignores both requests). `FleetHandlers::sendRefused` then names the player whatever the session's send rate, and `FleetHandlers::playerChanged` says what changed. `fleetSessions().playerChanges` asks the same of the Application API for many players in one call, and `fleetSessions().readPlayer` reads one player's teams, channels, contacts, blocks, and app state in one request with that player's token. The stored-edits reads answer `completeThrough`, `voxels().count` answers `newestCreatedAt`, `exec().instances` takes a filter and lists the instances the platform holds back, and `ExecReply::startFailed()` reads a hub whose own start failed. Four calls need Application API v2.97.0 from this release on (`voxels().count`, `admin().usage().appGraphqlOperations`, `exec().instances`, `exec().status`); it is on dev, and test and production run v2.96.0. Parity pinned to CrowdyJS 18.44.0. See [What an upgrade to 0.98.0 changes](#what-an-upgrade-to-0980-changes) and [MIGRATION.md](MIGRATION.md).
 
 **v0.97.1: every token answer carries the player's pass, and the token calls need Application API v2.96.0.** `portal().mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, and `signInWithMinecraft` select `playerPass`, so `AppTokenResponse::playerPass` is filled and a game server vouches with it at sign-in and at each refresh. Those calls need Application API v2.96.0 from this release on (through 0.97.0 they needed v2.90.0); it has been on dev, test, and prod since December 2, 2026. The three documents 0.97.0 wrote in its headers are generated from `operations/`, byte for byte the same, and `graphql::appTokenRequiredOf` is new. Nothing else changed. 0.97.0 did not leave dev, so on test and prod what v0.97.0 lists below arrives with this release. Parity pinned to CrowdyJS 18.43.0. See [MIGRATION.md](MIGRATION.md).
 
@@ -1341,10 +1341,23 @@ handlers.playerChanged = [&](const FleetPlayerChanged& change) {
 A notice is delivered only when it verified and names a player the session's table
 holds. A notice can be lost, as any datagram can.
 
+What brings a notice:
+
+- **A change of a player's contacts, blocks, or communication settings.** `contacts` and
+  `comm` are both set: the realtime servers are told that one of them changed, and are
+  not told which. The Application API tells them at the change and again two seconds
+  later, so one change can be two notices. Reading twice is harmless.
+- **A change of teams, channels, or app state**, from the Application API release that
+  sends those changes to the realtime servers. That release was not on a tier on
+  December 3, 2026. Until it is, `playerChanges` below is how a server hears of them.
+
 **A question, every few seconds** (Application API v2.97.0).
 `fleetSessions().playerChanges(appId, userIds, since)` answers, for the players named,
 when each of the four things last changed. Call it with the last answer's `asOf` as
-`since`, and read a player again when a time differs from the one you hold. It is the
+`since`, and read a player again when a time differs from the one you hold. `asOf` is
+behind the read on purpose, so the next answer names again every player who changed in
+that margin: keep each player's times and compare them. A player's presence in an answer
+is no sign of a new change. It is the
 backstop behind the notices, and the one way to hear of a change on an older realtime
 server. One call names up to `kPlayerChangesMaxUserIds` players; more are refused before
 any request is made. The ids are user ids as decimal strings

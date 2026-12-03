@@ -5,9 +5,9 @@
 Pinned to CrowdyJS 18.44.0, which carries the same. This is the SDK's part of cks-minecraft-mod MC-36 and MC-37.
 What each part needs from the platform:
 
-- **Realtime servers v0.52.0** for a refusal that names its player and for the notices. It was on no tier when
-  this was written, on December 2, 2026. An older realtime server ignores both requests, and the session works
-  as 0.97.1's does.
+- **Realtime servers v0.52.0** for a refusal that names its player and for the notices. They have been on dev
+  since December 3, 2026; test and production run v0.51.0. An older realtime server ignores both requests, and
+  the session works as 0.97.1's does.
 - **Application API v2.97.0** for `fleetSessions().playerChanges`, `admin().usage().orgTokenOperations`, the
   held-back instances, `completeThrough`, and `newestCreatedAt`. It has been on dev since December 2, 2026;
   test and production run v2.96.0.
@@ -79,6 +79,11 @@ make one extra request, once for each client (see `completeThrough` below). Ever
   `FLEET_PLAYER_CHANGED` (61). `what.groups`, `contacts`, `comm`, and `appState` say what changed, and
   `what.raw` is the byte as sent. Only a notice that verified and names a player the table holds is delivered.
   The session reads nothing again by itself.
+  - A change of contacts, blocks, or communication settings sets `contacts` and `comm` together: the realtime
+    servers are told that one of them changed, and are not told which. It can arrive twice, two seconds apart.
+  - A change of teams, channels, or app state brings a notice from the Application API release that sends
+    those changes to the realtime servers, which was not on a tier on December 3, 2026. Until then
+    `fleetSessions().playerChanges` is how a server hears of them.
 - **`FleetSession::Stats`** gains `namedRefusalsReceived`, `sendRefusalsNotCarried`, `ownSendsRefused`,
   `playerNoticesReceived`, `playerNoticesIgnored`, and `sendRecordsDropped`.
 - **What the session remembers of its sends is bounded.** For each sequence number it keeps a fixed number of
@@ -138,6 +143,7 @@ make one extra request, once for each client (see `completeThrough` below). Ever
   `callAsPolicy` and `setCallAsPolicy` keep their signatures and answer the JSON as it came, where
   `["requiresPass"].asBool()` is false for a missing field.
 - **`AppTokenResponse::userIdUint64()`** answers the user id as `callAs` and `vouch` take it.
+- **`Status::error()`** answers the code under the name `Result<T>` has it, beside `Status::code`.
 - **`crowdy/version.hpp`**: `crowdy::kVersion`, `kVersionMajor`, `kVersionMinor`, `kVersionPatch`, and the
   `CROWDYCPP_VERSION` macros.
 - **The README's pass example** minted on a client and then called as the player on it. `mintAppToken` answers

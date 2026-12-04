@@ -1397,7 +1397,7 @@ CrowdyJS's fixture, never from the realtime servers' source. **0.98.0 stays on d
 
 | Platform release | On (2026-12-02) | What of 0.98.0 needs it |
 |---|---|---|
-| Realtime servers v0.52.0 | no tier | An 11-byte refusal that names its player (`GenericError::named`, `sendRefused` by name, the not-present report by name) and `FLEET_PLAYER_CHANGED` (`playerChanged`). An older server ignores capability bits 16 and 32 |
+| Realtime servers v0.52.0 | dev since 2026-12-03 21:48Z (test and prod run v0.51.0) | An 11-byte refusal that names its player (`GenericError::named`, `sendRefused` by name, the not-present report by name) and `FLEET_PLAYER_CHANGED` (`playerChanged`). An older server ignores capability bits 16 and 32 |
 | Application API v2.97.0 | dev (test and prod run v2.96.0) | `fleetSessions().playerChanges`, `usage().orgTokenOperations` (new). **`voxels().count`, `usage().appGraphqlOperations`, `exec().instances`, `exec().status`: these four worked before and are refused HTTP 400 by an older API from 0.98.0 on.** `completeThrough` (the three stored-edits reads fall back), a voxel write refused `PLATFORM_BUSY` |
 | ck-exec 0.28.0 | dev (test and prod run 0.27.0) | `ExecReply::startFailed()` is ever true |
 | nothing newer | | `fleetSessions().readPlayer`, `RequestOptions::bearer`, `ExecConnection::describe`, `ExecCallAsPolicy::of`, `exec().requiresPass`, `AppTokenResponse::userIdUint64`, `crowdy/version.hpp`, the package's libcurl check |
@@ -1509,6 +1509,47 @@ it to `project(CrowdyCPP VERSION ...)`: a version bump now touches CMakeLists.tx
 package.json, package-lock.json (twice), `tests/consumer/CMakeLists.txt`, the Opus job in
 `.github/workflows/ci.yml` (for a minor), and that header.
 
+### Proven live on dev (2026-12-04)
+
+0.98.0, built from this branch at `78aa186` and installed, ran against dev (all three
+realtime servers on v0.52.0, Application API v2.98.2, ck-exec 0.28.0) from a small program
+that uses the public API only, in an organization and an app of its own: 69 of 69 checks.
+The program, its fixtures helper, its log and its notes for a first-time integrator are in
+the workspace's project records (`cpp-live-098`). The security review's low finding (the
+`onAccessEnded` listeners' close reason) was fixed in `ccb8c39` before it.
+
+**How to provoke each thing on a new app, with nothing configured.** Use these in a live
+test; each was answered on dev within 40 ms:
+
+| Wanted | Do | Answered |
+|---|---|---|
+| A named refusal for a carried player | `sendVideo` for the player (a new app does not grant video) | `UNAUTHORIZED`, 11 bytes, `messageType` `ClientVideoPacket` |
+| The same for an actor update | `sendActorUpdate` for player B under player A's actor, after A has sent under it | `UNAUTHORIZED`, `actorUpdate()` |
+| A place without `access` | A chunk beyond 1,000,000,000 on an axis: the world grid ends there, and no grid covers it | An actor update there is refused by name |
+| A refused heartbeat, told by `notPresent` | `sendHeartbeat(player, chunk, uuid)` at that place | `keepalive` true, one report, `sendRefused` not called |
+| The session's own message refused | `release(0)` | `INVALID_REQUEST`, 11 bytes with id 0, `sessionsOwn()` |
+| Named, and not carried | A refused send, then `release(player)` at once | `carried` false, `userId` 0, `sendRefusalsNotCarried` |
+| A notice | The player's `safety().block`, `unblock` or `setCommSettings` with the player's token | `what` 6 (`contacts` and `comm`), within about 10 ms of the call's answer, and again 2 s later |
+
+**What does not work as a provocation.** A new grid with no grant does not take `access`
+away (any covering grid that grants it is enough, and the world grid covers everything
+inside its bound). A heartbeat under another player's actor is not refused: a heartbeat is
+held to `access` for its chunk, and an actor update is also held to the actor's owner. A
+setting written with the value it has brings no notice and moves no time.
+
+**What the platform does that the docs here now say.** `contacts` and `comm` arrive
+together. A block is told to both players. `playerChanges`' `asOf` is 30 s behind the
+read, so an answer since the last `asOf` names again whoever changed in that margin (a
+player's first sign-in sets the comm time, so every player is in the first answers):
+keep the times and compare. An app-state change moves `playerChanges` and brings no
+notice until the Application API sends it. A capability switch has reached the server
+when `stats().boundControlAcks` has moved.
+
+**Left for a decision** (the proof's notes, points 5 to 13): no SDK wraps
+`mintManagedPlayerToken`; there is no hook that hands over a datagram the session dropped;
+`FleetPlayerReadSelection` is four positional booleans; `sendRefusalsNamed` counts every
+`sendRefused` call, the three-byte ones included.
+
 ### The pin, and why 0.98.0 cannot be promoted
 
 The pin is CrowdyJS 18.44.0, the release this one mirrors, as 0.96.0 pinned 18.42.0. The
@@ -1546,8 +1587,10 @@ and takes the release's side. Then, the same on both tiers:
 
 **What 0.98.0 waits on, in order:** the mod team's test on dev (the operator's word:
 nothing is promoted before it); Application API v2.97.0 and ck-exec 0.28.0 on the tier
-(four calls are refused without v2.97.0); CrowdyJS 18.44.0 released on the tier; and the
-docs site serving the v2.97.0 schema, after which the release to promote is 0.98.1.
+(four calls are refused without v2.97.0); realtime servers v0.52.0 on the tier for the
+named refusals and the notices (an older server ignores the requests, so this holds
+nothing back); CrowdyJS 18.44.0 released on the tier; and the docs site serving the
+v2.97.0 schema, after which the release to promote is 0.98.1.
 
 ### What to do when the published schema has v2.97
 
@@ -1589,11 +1632,15 @@ SDL of Application API v2.97.0, and CrowdyJS 18.44.0 (or later) on the destinati
 
 ### What is left after 0.98.0
 
-- Nothing here has run against realtime servers v0.52.0 (on no tier): the proof is the
-  fixture, the loopback tests and four mutations. The mod team's test on dev is the first
-  live run.
-- `playerChanges`, `readPlayer`, `orgTokenOperations`, the instance filter and
-  `completeThrough` have not run against a tier from this SDK.
+- 0.98.0 ran live on dev on 2026-12-04 ("Proven live on dev", below). Not exercised
+  there: `ExecReply::startFailed()` against a hub whose start failed, a voxel write
+  refused `PLATFORM_BUSY`, the `completeThrough` fallback against an older Application
+  API (dev serves the field), a notice for a change of teams, channels or app state (the
+  Application API does not send those to the realtime servers yet), and the case MC-36 is
+  for, a carry the realtime server lost while the session still holds it (the proof shows
+  its two halves: the server names a player it does not carry, and the table's `carried`).
+- `tests/e2e/e2e_fleet_session.cpp` has no step for a named refusal, a notice,
+  `playerChanges` or `readPlayer`. The live proof's program is the recipe for them.
 - `session::ChunkStore` does not read `completeThrough`.
 - Hub calls still have no blocking form and the SDK has two error styles in one flow
   (the live run's points 3 and 4): not changed here.

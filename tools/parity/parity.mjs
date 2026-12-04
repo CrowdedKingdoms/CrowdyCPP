@@ -91,6 +91,68 @@ const SCHEMA_BASELINE = {
   // documents from the headers to operations/, and removed it. The same thing twice (0.94.0,
   // 0.96.0): a release that carries a dated group like these stays on dev, and the patch
   // release that removes it is the one that is promoted.
+
+  // 2026-12-02, CrowdyCPP 0.98.0, the pin at CrowdyJS 18.44.0. CrowdyJS copies the
+  // Application API's dev schema (v2.97.0). This snapshot is the published SDL, which the
+  // docs site serves at v2.96.0 and which does not carry what v2.97.0 added: playerChanges,
+  // orgTokenOperations, the held-back instances, `completeThrough`, `newestCreatedAt`, and
+  // `to` and `calls` on appGraphqlOperations. Every one below is implemented here from a
+  // document written in a header (the root scan reads those, and
+  // tests/parity/header-documents.test.mjs holds what schema.gql refuses in each), so each
+  // difference is covered. THE SCHEMA SYNC THAT BRINGS v2.97 TURNS EVERY ENTRY STALE AND
+  // THE GATE SAYS SO: delete this group then, and move the documents to operations/
+  // (AGENTS.md, "What to do when the published schema has v2.97"). 0.98.0 STAYS ON DEV
+  // while this group stands; 0.98.1, which removes it, is the one that is promoted. Run
+  // `npm run schema:drift` before a release and before a promotion while it stands.
+  ...classifySchema(
+    ['type:Query.orgTokenOperations', 'type:Query.playerChanges'],
+    CATEGORY.COVERED,
+    'what changed for the players a game server carries, and what an organization\'s servers called with its org tokens (Application API v2.97.0), implemented in fleetSessions().playerChanges and admin().usage().orgTokenOperations from documents written in the headers (FleetSessionsAPI::kPlayerChangesDocument, UsageAPI::kOrgTokenOperationsDocument)',
+    'member-only',
+    'CrowdyJS',
+  ),
+  ...classifySchema(
+    ['type:Query.appGraphqlOperations', 'type:Query.execInstances'],
+    CATEGORY.COVERED,
+    'the arguments Application API v2.97.0 added: `to` on appGraphqlOperations, and `heldBack`, `nodeType` and `key` on execInstances. admin().usage().appGraphqlOperations and exec().instances(appId, ExecInstancesFilter) send them from documents written in the headers (UsageAPI::kAppGraphqlOperationsDocument, ExecAPI::kExecInstancesDocument)',
+    'member-signature',
+    'both',
+  ),
+  ...classifySchema(
+    [
+      'type:ExecAppStatus.heldBack',
+      'type:ExecInstance.erasuresWaiting',
+      'type:ExecInstance.fuelPerCall',
+      'type:ExecInstance.heldBackSince',
+      'type:ExecInstance.lastSnapshotBytes',
+      'type:ExecInstance.lastSnapshotFuel',
+      'type:ExecInstance.lastStartFuel',
+      'type:ExecInstance.lastStartFuelLimit',
+      'type:ExecInstance.nextStartAt',
+      'type:ExecInstance.startFailures',
+      'type:GraphqlOperationUsageRow.calls',
+      'type:VoxelUpdateCount.newestCreatedAt',
+      'type:VoxelUpdatesByDistanceResponse.completeThrough',
+    ],
+    CATEGORY.COVERED,
+    'the fields Application API v2.97.0 added to answers this SDK already read, each selected from a document written in a header: the held-back instances in exec().status and exec().instances, `calls` in admin().usage().appGraphqlOperations, `newestCreatedAt` in voxels().count, and `completeThrough` in voxels().listByDistance and the two cell reads, which ask again without it when an older API refuses exactly that field (graphql::refusedOnlyForUnknownField)',
+    'member-only',
+    'CrowdyJS',
+  ),
+  ...classifySchema(
+    [
+      'type:ExecHeldBack',
+      'type:ExecHeldBackInstance',
+      'type:OrgTokenOperationRow',
+      'type:OrgTokenOperations',
+      'type:PlayerChange',
+      'type:PlayerChanges',
+    ],
+    CATEGORY.COVERED,
+    'the answers of those calls (Application API v2.97.0): domains::PlayerChanges and PlayerChange are typed, and the held-back instances and the org token operations are returned as graphql::Json, as exec().status and the usage calls return theirs',
+    'definition-only',
+    'CrowdyJS',
+  ),
 };
 
 const ROOT_CLASSIFICATIONS = {
@@ -688,6 +750,10 @@ const CLASS_CLASSIFICATIONS = {
 };
 
 const METHOD_ALIASES = {
+  // CrowdyJS 18.44.0 gives ExecConnection a toJSON (and Node's inspect hook) so that a
+  // logged connection never shows its connect token. C++ prints nothing by itself;
+  // describe() is the same line for a log: host, server, open, closed, subscriptions.
+  'ExecConnection.toJSON': 'describe',
   // CrowdyJS 15.0.0 calls it `register`; C++ cannot, because `register` was a
   // reserved keyword until C++17 and reads badly beside `registerUser`'s async
   // twin. The pair became load-bearing when the dev-auth bypass was deleted and
@@ -1267,6 +1333,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'FLEET_CARRY_RESULT_BYTES',
       'FLEET_MAX_DATAGRAM_BYTES',
       'FLEET_MAX_DELIVERY_PLAYERS',
+      'FLEET_NAMED_REFUSAL_BYTES',
+      'FLEET_PLAYER_CHANGED_BYTES',
+      'FLEET_REFUSAL_BYTES',
       'FLEET_RELEASED_BYTES',
       'FLEET_TOKEN_CHARS',
       'FleetCarryInput',
@@ -1277,6 +1346,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'FleetId',
       'FleetInbound',
       'FleetParseOptions',
+      'FleetPlayerChange',
+      'FleetPlayerChangedFrame',
+      'FleetRefusalFrame',
       'FleetReleaseReason',
       'FleetReleasedFrame',
       'SessionReleaseReason',
@@ -1286,6 +1358,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'parseFleetCarryResult',
       'parseFleetDatagram',
       'parseFleetDelivery',
+      'parseFleetPlayerChanged',
+      'parseFleetRefusal',
       'parseFleetReleased',
       'serializeFleetCarry',
       'serializeFleetRelease',
@@ -1299,6 +1373,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FLEET_CARRY_RESULT_BYTES: 'kCarryResultSize',
       FLEET_MAX_DATAGRAM_BYTES: 'kMaxReceiveDatagramSize',
       FLEET_MAX_DELIVERY_PLAYERS: 'kMaxDeliveryRecipients',
+      FLEET_NAMED_REFUSAL_BYTES: 'kNamedGenericErrorSize',
+      FLEET_PLAYER_CHANGED_BYTES: 'kPlayerChangedSize',
+      FLEET_REFUSAL_BYTES: 'kGenericErrorSize',
       FLEET_RELEASED_BYTES: 'kReleasedSize',
       FLEET_TOKEN_CHARS: 'kTokenOctets',
       FleetCarryInput: 'encodeFleetCarryPayload',
@@ -1309,6 +1386,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetId: 'int64_t',
       FleetInbound: 'FleetHandlers',
       FleetParseOptions: 'verifyBoundControl',
+      FleetPlayerChange: 'FleetPlayerChange',
+      FleetPlayerChangedFrame: 'FleetPlayerChangedView',
+      FleetRefusalFrame: 'FleetRefusalView',
       FleetReleaseReason: 'FleetReleaseReason',
       FleetReleasedFrame: 'FleetReleasedView',
       SessionReleaseReason: 'ReleaseReason',
@@ -1318,6 +1398,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       parseFleetCarryResult: 'parseFleetCarryResult',
       parseFleetDatagram: 'verifyFleetFrame',
       parseFleetDelivery: 'parseFleetDelivery',
+      parseFleetPlayerChanged: 'parseFleetPlayerChanged',
+      parseFleetRefusal: 'parseFleetRefusal',
       parseFleetReleased: 'parseFleetReleased',
       serializeFleetCarry: 'encodeFleetCarryPayload',
       serializeFleetRelease: 'encodeFleetReleasePayload',
@@ -1329,6 +1411,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FLEET_CARRY_RESULT_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_MAX_DATAGRAM_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_MAX_DELIVERY_PLAYERS: 'include/crowdy/wire/protocol.hpp',
+      FLEET_NAMED_REFUSAL_BYTES: 'include/crowdy/wire/protocol.hpp',
+      FLEET_PLAYER_CHANGED_BYTES: 'include/crowdy/wire/protocol.hpp',
+      FLEET_REFUSAL_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_RELEASED_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_TOKEN_CHARS: 'include/crowdy/wire/protocol.hpp',
       FleetCarryInput: 'include/crowdy/wire/codec.hpp',
@@ -1339,6 +1424,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetId: 'include/crowdy/replication/fleet_session.hpp',
       FleetInbound: 'include/crowdy/replication/fleet_session.hpp',
       FleetParseOptions: 'include/crowdy/wire/codec.hpp',
+      FleetPlayerChange: 'include/crowdy/wire/protocol.hpp',
+      FleetPlayerChangedFrame: 'include/crowdy/wire/codec.hpp',
+      FleetRefusalFrame: 'include/crowdy/wire/codec.hpp',
       FleetReleaseReason: 'include/crowdy/replication/fleet_session.hpp',
       FleetReleasedFrame: 'include/crowdy/wire/codec.hpp',
       SessionReleaseReason: 'include/crowdy/wire/protocol.hpp',
@@ -1348,6 +1436,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       parseFleetCarryResult: 'include/crowdy/wire/codec.hpp',
       parseFleetDatagram: 'include/crowdy/wire/codec.hpp',
       parseFleetDelivery: 'include/crowdy/wire/codec.hpp',
+      parseFleetPlayerChanged: 'include/crowdy/wire/codec.hpp',
+      parseFleetRefusal: 'include/crowdy/wire/codec.hpp',
       parseFleetReleased: 'include/crowdy/wire/codec.hpp',
       serializeFleetCarry: 'include/crowdy/wire/codec.hpp',
       serializeFleetRelease: 'include/crowdy/wire/codec.hpp',
@@ -1362,9 +1452,11 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'FleetHandlers',
       'FleetNotCarriedError',
       'FleetPlayer',
+      'FleetPlayerChanged',
       'FleetPlayerToken',
       'FleetPlayers',
       'FleetReleased',
+      'FleetSendRefused',
       'FleetSession',
       'FleetSessionConfig',
       'FleetSessionGrant',
@@ -1388,6 +1480,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetHandlers: 'FleetHandlers',
       FleetNotCarriedError: 'NotCarried',
       FleetPlayer: 'FleetPlayer',
+      FleetPlayerChanged: 'FleetPlayerChanged',
+      FleetSendRefused: 'FleetSendRefused',
       FleetPlayerToken: 'PlayerToken',
       FleetPlayers: 'FleetRecipients',
       FleetReleased: 'FleetReleased',
@@ -1409,6 +1503,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetHandlers: 'include/crowdy/replication/fleet_session.hpp',
       FleetNotCarriedError: 'include/crowdy/core/result.hpp',
       FleetPlayer: 'include/crowdy/replication/fleet_session.hpp',
+      FleetPlayerChanged: 'include/crowdy/replication/fleet_session.hpp',
+      FleetSendRefused: 'include/crowdy/replication/fleet_session.hpp',
       FleetPlayerToken: 'include/crowdy/replication/fleet_session.hpp',
       FleetPlayers: 'include/crowdy/replication/fleet_session.hpp',
       FleetReleased: 'include/crowdy/replication/fleet_session.hpp',
@@ -1801,7 +1897,6 @@ const CROSS_CUTTING_BEHAVIORS = {
   'fleet-not-present-report': {
     path: 'src/fleet/session.ts',
     markers: [
-      "genericError?(notification: Notified<'genericError'>, verified: boolean, keepalive: boolean): void;",
       'notPresent?(report: ActorNotPresent): void;',
       'notPresentEnded?(report: ActorNotPresent, end: NotPresentEnd): void;',
       'notPresent(player: FleetId, uuid: string): ActorNotPresent | null {',
@@ -1810,7 +1905,112 @@ const CROSS_CUTTING_BEHAVIORS = {
     ],
     classification: classification(
       CATEGORY.NATIVE,
-      "FleetHandlers::notPresent and notPresentEnded, GenericError::keepalive (a member where CrowdyJS passes a third argument), FleetSession::notPresent(player, uuid), and Stats::keepalivesRefused and notPresentReports: one report for a carried player's actor and place when realtime servers v0.51.0 refuse its keepalive, ended once as Accepted, Moved or Stopped. A player's own Connection and WorldSession make the same report (Handlers::notPresent, Connection::notPresent, WorldSessionConfig::onNotPresent), where CrowdyJS's player client sends no keepalive message of its own (0.95.0)",
+      "FleetHandlers::notPresent and notPresentEnded, GenericError::keepalive (a member where CrowdyJS passes a third argument), FleetSession::notPresent(player, uuid), and Stats::keepalivesRefused and notPresentReports: one report for a carried player's actor and place when realtime servers v0.51.0 refuse its keepalive, ended once as Accepted, Moved or Stopped. From realtime servers v0.52.0 the refusal names its player, so the report is made whatever the session's send rate (0.98.0; fleet-named-refusals). A player's own Connection and WorldSession make the same report (Handlers::notPresent, Connection::notPresent, WorldSessionConfig::onNotPresent), where CrowdyJS's player client sends no keepalive message of its own (0.95.0)",
+    ),
+  },
+  // CrowdyJS 18.44.0 (CrowdyCPP 0.98.0): realtime servers v0.52.0. The markers go stale
+  // when that source changes, and the notes say where the two SDKs differ on purpose.
+  'fleet-named-refusals': {
+    path: 'src/fleet/session.ts',
+    markers: [
+      'namedRefusals?: boolean;',
+      'async setNamedRefusals(on: boolean): Promise<void> {',
+      '    player?: string | null,',
+      'sendRefused?(refused: FleetSendRefused): void;',
+      'namedRefusalsReceived: number;',
+      'sendRefusalsNotCarried: number;',
+      'ownSendsRefused: number;',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      "FleetConfig::namedRefusals (true) and FleetSession::setNamedRefusals / namedRefusals() ask for FLEET_NAMED_REFUSAL (capability bit 16); a fleet session reads a refusal of 3 or 11 bytes (wire::parseFleetRefusal) and takes the player from an 11-byte one only when the frame verified. GenericError::named and playerGameTokenId are members where CrowdyJS passes a fourth argument (namesPlayer(), sessionsOwn()); FleetHandlers::sendRefused is called for every verified named refusal with FleetSendRefused (named, carried, heartbeat, messageType, unauthorized(), actorUpdate()), and for a three-byte one only when the sequence number names one carried player, as before; Stats::namedRefusalsReceived, sendRefusalsNamed, sendRefusalsNotCarried and ownSendsRefused. The fixture is CrowdyJS's, byte for byte (tools/parity/fixtures/fleet-v0.52-frames.json, fleet_v052_test)",
+    ),
+  },
+  'fleet-player-notices': {
+    path: 'src/fleet/session.ts',
+    markers: [
+      'playerNotices?: boolean;',
+      'async setPlayerNotices(on: boolean): Promise<void> {',
+      'playerChanged?(change: FleetPlayerChanged): void;',
+      'playerNoticesReceived: number;',
+      'playerNoticesIgnored: number;',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      "FleetConfig::playerNotices (true) and FleetSession::setPlayerNotices / playerNotices() ask for FLEET_PLAYER_NOTICES (capability bit 32); FLEET_PLAYER_CHANGED (61; wire::parseFleetPlayerChanged, 10 bytes, or 42 with its own HMAC) is delivered to FleetHandlers::playerChanged as FleetPlayerChanged (playerGameTokenId, userId, what.groups / contacts / comm / appState and what.raw) only when it verified and names a player the table holds; Stats::playerNoticesReceived and playerNoticesIgnored. FleetPlayerChanged::What converts to domains::FleetPlayerReadSelection, so fleetSessions().readPlayer(appId, token, change.what) reads what changed",
+    ),
+  },
+  'fleet-send-record-bound': {
+    path: 'src/fleet/session.ts',
+    markers: ['const OWN_SEND_RECORDS = 4;', 'private get sendRecordsPerSequence(): number {', 'sendRecordsDropped: number;'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'FleetSession keeps, for each of the 256 sequence numbers, at most ceil(players x 2,500 / 256) + 4 records of what it sent in the last 5 seconds (players is FleetConfig::maxPlayers, 1,024 at most), drops the oldest past that and counts it in Stats::sendRecordsDropped: the same bound and the same numbers, so a three-byte refusal is matched by sequence number exactly as CrowdyJS matches it',
+    ),
+  },
+  'exec-start-failed': {
+    path: 'src/domains/exec.ts',
+    markers: [
+      'readonly startFailed: boolean;',
+      "this.startFailed = status === 'Unavailable' && message.startsWith(`${EXEC_START_FAILED}: `);",
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kExecStartFailedCode and ExecReply::startFailed() (kit::KitReply::startFailed() too) where CrowdyJS has it on CrowdyExecError: true only for an Unavailable reply whose message starts `START_FAILED: `. ExecConnection never sends a replied call again, and the kit runtime, which does re-send on Unavailable with an action id, does not for this one (kit_runtime_test)',
+    ),
+  },
+  'kit-runtime-start-failed': {
+    path: 'src/kit/runtime.ts',
+    markers: ['            !err.startFailed &&'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'kit::KitRuntime tells the caller at once of a hub whose own start failed and never re-sends that call, action id or not (src/kit/runtime.cpp)',
+    ),
+  },
+  'stored-edits-complete-through': {
+    path: 'src/domains/voxels.ts',
+    markers: [
+      'private completeThroughServed = true;',
+      "if (!refusedOnlyForUnknownField(error, 'VoxelUpdatesByDistanceResponse', 'completeThrough')) {",
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'VoxelsAPI::listByDistance, listInRegionCells and listInRegionCellsTimed (and their async twins) ask with `completeThrough`; on the one refusal that says the API has no such field (graphql::refusedOnlyForUnknownField: every error GRAPHQL_VALIDATION_FAILED with graphql\'s own sentence, on HTTP 400 or 200) they ask once more with the generated document, the same operation and input, and remember it for the client\'s lifetime (VoxelsAPI::completeThroughServed()); any other refusal is the caller\'s, sent once, nothing remembered. An absent member reads as null here (graphql::Json), and VoxelsAPI::completeThroughOf(page) is the typed reader. session::ChunkStore still reads with the generated document, without the field',
+    ),
+  },
+  'schema-floor-reader': {
+    path: 'src/schema-floor.ts',
+    markers: ['export function refusedOnlyForUnknownField(error: unknown, type: string, field: string): boolean {'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::refusedOnlyForUnknownField(outcome, type, field) in crowdy/graphql/schema_floor.hpp: the same rule on a GraphQLOutcome. CrowdyJS rewrites the document to drop the field (withoutField); this SDK holds both documents, the header-written one and the generated one, and a test holds them to differ by that field alone',
+    ),
+  },
+  'request-bearer-option': {
+    path: 'src/client.ts',
+    markers: ['  bearer?: string;', 'const token = options.bearer ?? this.session.getToken();'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::RequestOptions::bearer sends one request with another Bearer token than the client\'s own, which is neither read nor changed; a WRONG_DATACENTER retry keeps it. An empty string means the client\'s own (CrowdyJS: undefined)',
+    ),
+  },
+  'fleet-player-changes-and-read': {
+    path: 'src/domains/fleetSessions.ts',
+    markers: ['export const PLAYER_CHANGES_MAX_USER_IDS = 1_000;', '  async readPlayer('],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kPlayerChangesMaxUserIds (1,000), FleetSessionsAPI::playerChanges(appId, userIds, since) answering a typed PlayerChanges and refusing more ids before any request with the count and no id (INVALID_ARGUMENT; Errc::InvalidArgument async), and FleetSessionsAPI::readPlayer(appId, playerToken, FleetPlayerReadSelection) answering a FleetPlayerRead from ONE request sent with the player\'s token (operations/fleetSessions/FleetPlayerRead.graphql, the same query with its fragments written inline). This SDK takes the arguments in order where CrowdyJS takes an object, and names the answer\'s members teams, channels, contactList, blocks, commSettings and state',
+    ),
+  },
+  'no-redirect-followed': {
+    path: 'src/no-redirect.ts',
+    markers: [
+      "export const NO_REDIRECT = { redirect: 'manual' } as const;",
+      'export function answeredWithRedirect(response: { status: number; type?: string }): boolean {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'no transport follows a redirect: the libcurl HTTP transport and the libcurl WebSocket transport set CURLOPT_FOLLOWLOCATION 0, IHttpTransport and IWebSocketTransport say a supplied transport must hand the 3xx back, and GraphQLClient reads a 3xx from any transport as a failure of kind Http whose body and message are graphql::kRedirectNotFollowed (CrowdyJS REDIRECT_NOT_FOLLOWED, the same words), without reading what the redirect carried. A browser\'s opaque redirect has no counterpart here',
     ),
   },
   'fleet-refresh-input': {

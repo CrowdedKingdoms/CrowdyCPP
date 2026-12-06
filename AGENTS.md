@@ -1630,6 +1630,64 @@ SDL of Application API v2.97.0, and CrowdyJS 18.44.0 (or later) on the destinati
 8. Before promoting to a tier, that tier's Application API must be v2.97.0: four calls
    are refused on an older one. Check `deployed-versions.sh --tier <tier>`.
 
+### 0.98.1 (2026-12-06): the published schema caught up, the pin moved, the receive path
+
+Branch `release/0.98.1`. The recipe above, carried out, with three things it did not foresee.
+
+**What was done.** `schema.gql` synced to the published SDL (Application API v2.100.0);
+the nine header documents moved to `operations/` and each header constant aliased to its
+generated document (`gen::exec::kExecInstancesIsolatedDocument` and
+`kExecAppStatusIsolatedDocument` for the two in `Exec.graphql`, which holds many
+operations); `NEEDS_V2_97` emptied; the dated group of 2026-12-02 deleted; the pin moved
+to CrowdyJS 18.44.1; the version 0.98.1. Eight generated documents are byte for byte the
+header text of `dev/v0.98.0`; `ExecInstances` differs in white space (the generator puts
+each argument on its own line).
+
+**1. The pinned CrowdyJS must carry the schema `test` and `prod` serve, byte for byte in
+canonical form, descriptions included.** CrowdyJS 18.44.0 carried Application API
+v2.97.0's schema on dev. A promotion resyncs CrowdyJS's `schema.gql` from the API on the
+destination, so on test and prod it would have carried v2.100.0's, and this gate, which
+compares the two schemas in both directions and refuses a covered difference that is
+gone, could not be green against both: against dev's it read `schema differences=46
+unclassified=64 stale=23`, against test's `unclassified=18 stale=23`. CrowdyJS 18.44.1
+carries v2.100.0's on every tier. **An argument's description is part of a root field's
+signature here**: against a CrowdyJS whose schema lacked twelve argument descriptions
+the API had just added, the gate read six `type:` differences. So before a pin, and
+before a release is pushed: sync a scratch copy of this snapshot from the Application
+API's schema on `test` and on `prod` (`scripts/schema-sync.mjs --game <file>`) and from
+the pinned CrowdyJS's `schema.gql`, and compare the three.
+
+**2. The fallback's documents live in the header.** `operations/` holds one document for
+each operation name, and the generated stored-edits reads now ask for `completeThrough`.
+The same three reads without it are `VoxelsAPI::kListVoxelUpdatesByDistanceFallbackDocument`
+and its two siblings: 0.98.0's generated text, byte for byte.
+`tests/parity/header-documents.test.mjs` lets exactly those three validate against the
+schema and holds them to not asking for the field. `session::ChunkStore`'s catch-up sends
+the timed fallback, as it sent the generated document before: it does not read
+`completeThrough`, and its floor must not move.
+
+**3. The eighteen root fields of Application API v2.98.0 to v2.100.0** (seat plans, the
+sign-in line) are in `ROOT_CLASSIFICATIONS`, none wrapped, as in CrowdyJS 18.44.1: the
+operator's seven (also on `sdk-audience.test.mjs`'s platform-only list), support's four,
+and seven a game server or a join page calls (`playerSeats`, `seatPlans`,
+`redeemSeatCode`, `beginSeatCheckout`, `issueSeatCode`, `releaseSeat`, `signInQueue`).
+**The last seven are calls a native game server makes.** They are listed as waivers only
+because the matrix reads from CrowdyJS toward this SDK and CrowdyJS has no method for
+them. The release that reads the sign-in line wraps `signInQueue`, CrowdyJS first.
+
+**The receive path.** 0.98.0 was 7% slower than 0.97.1 on plain bundles and 9% on signed
+ones, for every connection, from one line: the refusal test written inline in
+`handleDatagram`. It is `refusalWellFormed` now, out of line (`CROWDY_NOINLINE` in
+`connection.cpp`), and `pump` is at 0.97.1's cost again (`benchmarks/README.md`,
+"bench_receive (0.98.1)"). Run `bench_receive` against the release before on every change
+to `handleDatagram`: no test fails on a slower path.
+
+**Not in 0.98.1, for 0.98.2 with a security review:** the hub connection's scrub is
+whole-token only and has no `token=` rule (`src/domains/exec.cpp`, `withoutTokenLocked`),
+the refused upgrade's body is cut at 500 characters before the scrub, and a Bearer token
+with a line break is handed to libcurl as given (`graphql_client.cpp`). CrowdyJS 18.44.1's
+`src/credential-text.ts` is the rule to mirror.
+
 ### What is left after 0.98.0
 
 - 0.98.0 ran live on dev on 2026-12-04 ("Proven live on dev", below). Not exercised

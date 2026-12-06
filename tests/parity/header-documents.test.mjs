@@ -8,10 +8,10 @@
  * added. A typo in a header document, or a field no release has, fails here instead of at a
  * player's first call.
  *
- * WHEN schema.gql CARRIES v2.97.0 THIS TEST FAILS, on purpose: the list below then names
- * refusals that no longer happen. That is the moment for the patch release (AGENTS.md, "What
- * to do when the published schema has v2.97"): move each document to operations/, alias the
- * header constant to the generated one, and empty this list.
+ * WHEN schema.gql CATCHES UP THIS TEST FAILS, on purpose: the list below then names refusals
+ * that no longer happen. That is the moment for the patch release: move each document to
+ * operations/, alias the header constant to the generated one, and empty the list. 0.98.1
+ * did that for the nine documents of 0.98.0 (AGENTS.md, "0.98.1").
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,44 +24,25 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const domains = join(repo, 'include', 'crowdy', 'domains');
 
 /**
- * What schema.gql (Application API v2.96.0) refuses in each header-written document, by
- * operation name. Each line is graphql's own message. Application API v2.97.0 has all of it.
+ * What schema.gql refuses in each header-written document, by operation name. Each line is
+ * graphql's own message. Empty since 0.98.1: schema.gql carries Application API v2.100.0,
+ * and the nine documents 0.98.0 wrote in headers are generated from operations/. The next
+ * release that is ahead of the published schema lists its documents here.
  */
-const NEEDS_V2_97 = {
-  PlayerChanges: ['Cannot query field "playerChanges" on type "Query".'],
-  OrgTokenOperations: ['Cannot query field "orgTokenOperations" on type "Query".'],
-  AppGraphqlOperations: [
-    'Unknown argument "to" on field "Query.appGraphqlOperations".',
-    'Cannot query field "calls" on type "GraphqlOperationUsageRow".',
-  ],
-  VoxelUpdateCount: ['Cannot query field "newestCreatedAt" on type "VoxelUpdateCount".'],
-  ListVoxelUpdatesByDistance: [
-    'Cannot query field "completeThrough" on type "VoxelUpdatesByDistanceResponse".',
-  ],
-  ListVoxelUpdatesByDistanceCells: [
-    'Cannot query field "completeThrough" on type "VoxelUpdatesByDistanceResponse".',
-  ],
-  ListVoxelUpdatesByDistanceCellsTimed: [
-    'Cannot query field "completeThrough" on type "VoxelUpdatesByDistanceResponse".',
-  ],
-  ExecInstances: [
-    'Unknown argument "heldBack" on field "Query.execInstances".',
-    'Unknown argument "nodeType" on field "Query.execInstances".',
-    'Unknown argument "key" on field "Query.execInstances".',
-    ...[
-      'heldBackSince',
-      'startFailures',
-      'nextStartAt',
-      'erasuresWaiting',
-      'lastStartFuel',
-      'lastStartFuelLimit',
-      'lastSnapshotFuel',
-      'lastSnapshotBytes',
-      'fuelPerCall',
-    ].map((field) => `Cannot query field "${field}" on type "ExecInstance".`),
-  ],
-  ExecAppStatus: ['Cannot query field "heldBack" on type "ExecAppStatus".'],
-};
+const NEEDS_V2_97 = {};
+
+/**
+ * Documents that validate against schema.gql and are written in a header all the same: the
+ * three stored-edits reads WITHOUT `completeThrough`, which are sent in place of the
+ * generated ones once an Application API has refused that field (one before v2.97.0).
+ * operations/ holds one document for each operation name, and the generated one asks with
+ * the field, so the fallback's lives in the header.
+ */
+const FALLBACK = new Set([
+  'ListVoxelUpdatesByDistance',
+  'ListVoxelUpdatesByDistanceCells',
+  'ListVoxelUpdatesByDistanceCellsTimed',
+]);
 
 /** Every R"gql(...)gql" document in the domain headers: `{ file, name, text }`. */
 function headerDocuments() {
@@ -105,6 +86,15 @@ test('a header-written document has a reason to be there', () => {
   // One that schema.gql takes whole belongs in operations/, where the generator checks it.
   // The alias of a generated document (`= gen::...`) is not a literal and is not seen here.
   for (const { file, name } of documents) {
+    if (FALLBACK.has(name)) continue;
     assert.ok(NEEDS_V2_97[name]?.length, `${file}: ${name} validates against schema.gql; move it to operations/`);
   }
+  // A fallback is the operation less one field, so it asks for nothing the other does not.
+  for (const { file, name, text } of documents) {
+    if (!FALLBACK.has(name)) continue;
+    assert.equal(text.includes('completeThrough'), false, `${file}: the fallback ${name} must not ask for completeThrough`);
+    const generated = readFileSync(join(repo, 'operations', 'voxels', `${name}.graphql`), 'utf8');
+    assert.equal(generated.includes('completeThrough'), true, `operations/voxels/${name}.graphql asks for completeThrough`);
+  }
+  assert.equal(documents.filter((d) => FALLBACK.has(d.name)).length, FALLBACK.size, 'each fallback is written once');
 });

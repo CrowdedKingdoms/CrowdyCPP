@@ -92,67 +92,19 @@ const SCHEMA_BASELINE = {
   // 0.96.0): a release that carries a dated group like these stays on dev, and the patch
   // release that removes it is the one that is promoted.
 
-  // 2026-12-02, CrowdyCPP 0.98.0, the pin at CrowdyJS 18.44.0. CrowdyJS copies the
-  // Application API's dev schema (v2.97.0). This snapshot is the published SDL, which the
-  // docs site serves at v2.96.0 and which does not carry what v2.97.0 added: playerChanges,
-  // orgTokenOperations, the held-back instances, `completeThrough`, `newestCreatedAt`, and
-  // `to` and `calls` on appGraphqlOperations. Every one below is implemented here from a
-  // document written in a header (the root scan reads those, and
-  // tests/parity/header-documents.test.mjs holds what schema.gql refuses in each), so each
-  // difference is covered. THE SCHEMA SYNC THAT BRINGS v2.97 TURNS EVERY ENTRY STALE AND
-  // THE GATE SAYS SO: delete this group then, and move the documents to operations/
-  // (AGENTS.md, "What to do when the published schema has v2.97"). 0.98.0 STAYS ON DEV
-  // while this group stands; 0.98.1, which removes it, is the one that is promoted. Run
-  // `npm run schema:drift` before a release and before a promotion while it stands.
-  ...classifySchema(
-    ['type:Query.orgTokenOperations', 'type:Query.playerChanges'],
-    CATEGORY.COVERED,
-    'what changed for the players a game server carries, and what an organization\'s servers called with its org tokens (Application API v2.97.0), implemented in fleetSessions().playerChanges and admin().usage().orgTokenOperations from documents written in the headers (FleetSessionsAPI::kPlayerChangesDocument, UsageAPI::kOrgTokenOperationsDocument)',
-    'member-only',
-    'CrowdyJS',
-  ),
-  ...classifySchema(
-    ['type:Query.appGraphqlOperations', 'type:Query.execInstances'],
-    CATEGORY.COVERED,
-    'the arguments Application API v2.97.0 added: `to` on appGraphqlOperations, and `heldBack`, `nodeType` and `key` on execInstances. admin().usage().appGraphqlOperations and exec().instances(appId, ExecInstancesFilter) send them from documents written in the headers (UsageAPI::kAppGraphqlOperationsDocument, ExecAPI::kExecInstancesDocument)',
-    'member-signature',
-    'both',
-  ),
-  ...classifySchema(
-    [
-      'type:ExecAppStatus.heldBack',
-      'type:ExecInstance.erasuresWaiting',
-      'type:ExecInstance.fuelPerCall',
-      'type:ExecInstance.heldBackSince',
-      'type:ExecInstance.lastSnapshotBytes',
-      'type:ExecInstance.lastSnapshotFuel',
-      'type:ExecInstance.lastStartFuel',
-      'type:ExecInstance.lastStartFuelLimit',
-      'type:ExecInstance.nextStartAt',
-      'type:ExecInstance.startFailures',
-      'type:GraphqlOperationUsageRow.calls',
-      'type:VoxelUpdateCount.newestCreatedAt',
-      'type:VoxelUpdatesByDistanceResponse.completeThrough',
-    ],
-    CATEGORY.COVERED,
-    'the fields Application API v2.97.0 added to answers this SDK already read, each selected from a document written in a header: the held-back instances in exec().status and exec().instances, `calls` in admin().usage().appGraphqlOperations, `newestCreatedAt` in voxels().count, and `completeThrough` in voxels().listByDistance and the two cell reads, which ask again without it when an older API refuses exactly that field (graphql::refusedOnlyForUnknownField)',
-    'member-only',
-    'CrowdyJS',
-  ),
-  ...classifySchema(
-    [
-      'type:ExecHeldBack',
-      'type:ExecHeldBackInstance',
-      'type:OrgTokenOperationRow',
-      'type:OrgTokenOperations',
-      'type:PlayerChange',
-      'type:PlayerChanges',
-    ],
-    CATEGORY.COVERED,
-    'the answers of those calls (Application API v2.97.0): domains::PlayerChanges and PlayerChange are typed, and the held-back instances and the org token operations are returned as graphql::Json, as exec().status and the usage calls return theirs',
-    'definition-only',
-    'CrowdyJS',
-  ),
+  // The group of 2026-12-02 that lived here (CrowdyCPP 0.98.0, the pin at CrowdyJS 18.44.0:
+  // playerChanges, orgTokenOperations, the held-back instances, `completeThrough`,
+  // `newestCreatedAt`, and `to` and `calls` on appGraphqlOperations, 23 entries, which
+  // Application API v2.97.0 added and the published SDL did not carry) went stale when the
+  // docs reached production with the schema of v2.100.0. 0.98.1 synced the snapshot, moved
+  // the nine documents from the headers to operations/, and removed it. The third time
+  // (0.94.0, 0.96.0, 0.98.0), with one thing new: the pinned CrowdyJS 18.44.0 carried
+  // v2.97.0's schema on dev and would have carried v2.100.0's on test and prod, where a
+  // promotion resyncs it, so no tree could have been green against both. CrowdyJS 18.44.1
+  // carries v2.100.0's on every tier. BEFORE A PIN, CHECK THAT THE PINNED CrowdyJS's
+  // schema.gql IS THE ONE test AND prod SERVE (`git diff <tag>:schema.gql` against the
+  // Application API's schema on each tier, in canonical form: `scripts/schema-sync.mjs
+  // --game <file>` on each and compare).
 };
 
 const ROOT_CLASSIFICATIONS = {
@@ -532,6 +484,65 @@ const ROOT_CLASSIFICATIONS = {
     ['portalReturnAllowed'],
     CATEGORY.BROWSER,
     "asked by Studio's hosted sign-in page when a player cancels; CrowdyJS does not wrap it",
+  ),
+  // Application API v2.98.0 to v2.100.0 (CrowdyCPP 0.98.1, the pin at CrowdyJS 18.44.1,
+  // whose schema.gql is v2.100.0's): seat plans, and the sign-in line. CrowdyJS 18.44.1
+  // wraps none of them, so the matrix has no method to hold this SDK to. Three kinds.
+  //
+  // The operator's switches and reads, each "Operator only" in its own description. On
+  // tests/parity/sdk-audience.test.mjs's platform-only list.
+  ...classifyNames(
+    'Mutation',
+    ['reprocessTebexEvent', 'setSignInQueue', 'setTebexSeatPackage', 'setTebexSeats'],
+    CATEGORY.BROWSER,
+    'operator only: the switch of the sign-in line, and the seat seller\'s webhook and packages; the SDK wraps nothing for platform roles (tooling calls it directly)',
+  ),
+  ...classifyNames(
+    'Query',
+    ['signInQueueState', 'tebexSeatsStatus', 'tebexWebhookEvents'],
+    CATEGORY.BROWSER,
+    'operator only: the state of the sign-in line, and of the seat seller\'s webhook; the SDK wraps nothing for platform roles (tooling calls it directly)',
+  ),
+  // Support's calls on a seat plan: an admin of the app's organization with manage_players,
+  // or an operator, each recorded with its reason. A person's tool, made in Studio or by
+  // hand. CrowdyJS wraps none of them.
+  ...classifyNames(
+    'Mutation',
+    ['assignSeat', 'grantSeatPlan', 'setSeatPlanRevoked'],
+    CATEGORY.BROWSER,
+    "support's changes to a seat plan (an organization admin with manage_players, or an operator); a person's tool, and CrowdyJS wraps none of them",
+  ),
+  ...classifyNames(
+    'Query',
+    ['seatPlanRecords'],
+    CATEGORY.BROWSER,
+    "support's read of seat plans in full, with their payments and audit trail (an organization admin with manage_players, or an operator); a person's tool, and CrowdyJS does not wrap it",
+  ),
+  // What a game server, or a signed-in player's join page, calls: the seat check and a
+  // plan holder's calls (an org token with the scope seats:manage, or the player's own
+  // token), and the read of places in the sign-in line. THESE ARE CALLS A NATIVE GAME
+  // SERVER MAKES, and neither SDK wraps them yet: a caller sends its own document. They are
+  // listed here, and not as portable gaps, because the matrix reads from CrowdyJS toward
+  // this SDK and CrowdyJS 18.44.1 has no method for them. The release that reads the
+  // sign-in line (CrowdyJS first) wraps signInQueue; when CrowdyJS wraps one of these the
+  // class scan lists the method, and its entry here is deleted with the wrapper.
+  ...classifyNames(
+    'Mutation',
+    ['beginSeatCheckout', 'issueSeatCode', 'redeemSeatCode', 'releaseSeat'],
+    CATEGORY.BROWSER,
+    "seat plans (Application API v2.98.0): a game server's or a plan holder's calls; neither SDK wraps them yet, and a caller sends its own document",
+  ),
+  ...classifyNames(
+    'Query',
+    ['playerSeats', 'seatPlans'],
+    CATEGORY.BROWSER,
+    "seat plans (Application API v2.98.0): the seat check and a holder's plans; neither SDK wraps them yet, and a caller sends its own document",
+  ),
+  ...classifyNames(
+    'Query',
+    ['signInQueue'],
+    CATEGORY.BROWSER,
+    'the places of waiting sign-ins in the sign-in line (Application API v2.99.0); neither SDK wraps it yet: it comes with the release that reads the line, CrowdyJS first',
   ),
   // Subscription.udpNotifications is deliberately NOT classified. It used to be
   // a native waiver — the native Connection receives the gameplay notifications

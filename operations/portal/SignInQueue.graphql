@@ -1,0 +1,8 @@
+query SignInQueue($tickets: [String!]!) {
+  signInQueue(tickets: $tickets) {
+    place
+    estimatedWaitMs
+    ready
+    expired
+  }
+}

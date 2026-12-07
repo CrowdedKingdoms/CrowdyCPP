@@ -22,7 +22,10 @@ line in `README.md`, both `version` fields in `package-lock.json`, the
 four `CROWDYCPP_VERSION` macros in `include/crowdy/version.hpp` (0.99.0), and the
 version `docs/compatibility.md` attaches its parity claim to. The Opus job in
 `.github/workflows/ci.yml` writes a consumer of its own with the same
-`find_package` request; move it too (the gate below reads it). The consumer test
+`find_package` request; move it too (the gate below reads it). `tests/consumer/main.cpp`
+compares `crowdy::kVersionMinor` with the minor as a number: move that too. No gate reads
+it, and three CI jobs run that consumer after an install, so a stale number fails them a
+quarter of an hour into the run (0.99.0's first push did). The consumer test
 is what proves the package config rejects a different `0.x` minor, so a stale
 request there passes for the wrong reason.
 

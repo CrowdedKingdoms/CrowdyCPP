@@ -191,9 +191,13 @@ add_test(NAME managed_players_test COMMAND managed_players_test)
 
 # The sign-in line (0.99.0): the refusal's reader, queueTicket on the two sign-ins,
 # signInQueue, and the helper that waits, on a scripted transport and a fake clock.
-add_executable(sign_in_line_test sign_in_line_test.cpp)
-target_link_libraries(sign_in_line_test PRIVATE crowdy)
-add_test(NAME sign_in_line_test COMMAND sign_in_line_test)
+# It catches what the blocking calls throw; the build without exceptions holds the polled
+# form in no_exceptions_umbrella_test.
+if(NOT CROWDY_NO_EXCEPTIONS)
+  add_executable(sign_in_line_test sign_in_line_test.cpp)
+  target_link_libraries(sign_in_line_test PRIVATE crowdy)
+  add_test(NAME sign_in_line_test COMMAND sign_in_line_test)
+endif()
 
 # The Application API's part of a fleet session, on a stub transport. Where the build has
 # OpenSSL and POSIX sockets it also runs one case against a loopback UDP server.

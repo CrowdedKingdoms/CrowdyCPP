@@ -1,11 +1,13 @@
 # SDK and Game API compatibility
 
-CrowdyCPP 0.98.1 passes the strict portable-parity gate against CrowdyJS
-**18.44.1**. The gate pins CrowdyJS commit
-`e81e294e222e872ac9821bbdc22850979e45bc1f` (`dev/v18.44.1`; `crowdyjsParityTarget` in
+CrowdyCPP 0.99.0 passes the strict portable-parity gate against CrowdyJS
+**18.45.0**. The gate pins CrowdyJS commit
+`0ebddc95d0f0e5e01da3e4fe69f1280b49e8530f` (`dev/v18.45.0`; `crowdyjsParityTarget` in
 `package.json`); see [`parity-matrix.md`](parity-matrix.md) for the generated
 method-by-method evidence. Native equivalents and browser exclusions remain
 intentional, so this does not claim identical transports or browser behavior.
+
+0.99.0 adds the sign-in line and changes no existing call: `graphql::signInQueueOf`, `queueTicket` on `portal().exchangeManagedPlayerAssertion` and `signInWithMinecraft`, `portal().signInQueue`, and `domains::SignInLine` / `waitInSignInLine`. A sign-in that is given no ticket sends what 0.98.1 sent, so every call 0.98.1 had needs the Application API it needed. `signInQueue`, and a sign-in that sends a ticket, need Application API v2.99.0, the first that hands a ticket out. Against an older API a sign-in that carried a ticket is sent once more without it. `signInQueue` does not select `line`: the published schema has no such field yet.
 
 0.98.1 changes no call and needs what 0.98.0 needs. The published schema carries Application API v2.100.0 since December 2026, so `schema.gql` is synced to it and the nine documents 0.98.0 wrote in its headers are generated from `operations/` (`operations/fleetSessions/PlayerChanges.graphql`, `operations/usage/OrgTokenOperations.graphql` and `AppGraphqlOperations.graphql`, `operations/voxels/VoxelUpdateCount.graphql` and the three stored-edits reads, and `ExecInstances` and `ExecAppStatus` in `operations/exec/Exec.graphql`): eight byte for byte what 0.98.0 sent, and `ExecInstances` with each argument on its own line. The three stored-edits reads without `completeThrough`, which are sent once an Application API has refused that field, are written in the header (`VoxelsAPI::kListVoxelUpdatesByDistanceFallbackDocument` and its two siblings), and `session::ChunkStore` sends the timed one, as before. The pin is CrowdyJS 18.44.1, whose `schema.gql` is the same schema, so the two match and the matrix lists no schema difference. Receiving on any connection is as fast as in 0.97.1 again: 0.98.0 was 7%% slower on plain bundles and 9%% on signed ones (`benchmarks/README.md`). The eighteen root fields Application API v2.98.0 to v2.100.0 added (seat plans, the sign-in line) are not wrapped, as in CrowdyJS 18.44.1: the matrix classifies each. 0.98.0 did not leave dev, so 0.98.1 is the first release after 0.96.1 on test and prod.
 
@@ -143,7 +145,7 @@ fixtures reproducible, whereas a moving head is the "same-version moving branch"
 the pin exists to prevent. Moving the version is a separate, deliberate act; see
 [`release-checklist.md`](release-checklist.md).
 
-| Surface | CrowdyCPP 0.98.1 | CrowdyJS 18.44.1 | Required public API generation |
+| Surface | CrowdyCPP 0.99.0 | CrowdyJS 18.45.0 | Required public API generation |
 |---|---|---|---|
 | Core Management and Game GraphQL | Supported for players, developers and org-admins; nothing only a super-admin or an operator can call (0.51.0) | The same audience (18.0.1) | Current published Management + Game SDL |
 | Org-managed players | `portal().adoptAppToken` (refuses a `cko_` org token) and `exchangeManagedPlayerAssertion`; `admin().managedPlayers()` (`list`, `get`, `provision`, `update`, `endSessions`, `remove`, `settings`, `signingKeys`, `registerSigningKey`, `revokeSigningKey`, `appModsEnabled`, `setAppMods`); `admin().organizations().revokeToken(id, endSessions)`; `graphql::assertionRejectedOf`, `managedPlayerNotAllowedOf` (0.68.0); `graphql::orgLegalAcceptanceRequiredOf` and the addendum fields on `settings` (0.69.0). No org-token mint and no addendum acceptance; `removeMany` (up to 100 a call, each external id answered `DELETED`, `NOT_FOUND`, or `LEGAL_HOLD`), the fleet limits on `settings`, and `AppTokenResponse::userId` (0.95.0); `fleetSessionsOpen` on `settings` (0.96.0) | The same, with `client.managedPlayers`, `organizations.revokeToken(id, { endSessions })` (18.16.0) and `orgLegalAcceptanceRequiredOf` (18.17.0); `managedPlayers.deleteMany`, the fleet limits, and `AppTokenResponse.userId` (18.41.0); `fleetSessionsOpen` (18.42.0) | ck-api `v2.52.0` (dev); dev, test and prod since `v2.53.0`, after the organization's admin accepts the Org-Managed Players Addendum in Studio; `deleteManagedPlayers` and `userId` on every app-token answer need Application API `v2.90.0`, the fleet limits `v2.89.0`; `settings` needs `v2.95.0` since 0.96.0 (it selects `fleetSessionsOpen`) |

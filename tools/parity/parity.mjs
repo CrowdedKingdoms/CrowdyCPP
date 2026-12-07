@@ -520,12 +520,12 @@ const ROOT_CLASSIFICATIONS = {
   ),
   // What a game server, or a signed-in player's join page, calls: the seat check and a
   // plan holder's calls (an org token with the scope seats:manage, or the player's own
-  // token), and the read of places in the sign-in line. THESE ARE CALLS A NATIVE GAME
-  // SERVER MAKES, and neither SDK wraps them yet: a caller sends its own document. They are
-  // listed here, and not as portable gaps, because the matrix reads from CrowdyJS toward
-  // this SDK and CrowdyJS 18.44.1 has no method for them. The release that reads the
-  // sign-in line (CrowdyJS first) wraps signInQueue; when CrowdyJS wraps one of these the
-  // class scan lists the method, and its entry here is deleted with the wrapper.
+  // token). THESE ARE CALLS A NATIVE GAME SERVER MAKES, and neither SDK wraps them yet: a
+  // caller sends its own document. They are listed here, and not as portable gaps, because
+  // the matrix reads from CrowdyJS toward this SDK and CrowdyJS has no method for them. When
+  // CrowdyJS wraps one of these the class scan lists the method, and its entry here is
+  // deleted with the wrapper, as signInQueue's was with the sign-in line (0.99.0, CrowdyJS
+  // 18.45.0).
   ...classifyNames(
     'Mutation',
     ['beginSeatCheckout', 'issueSeatCode', 'redeemSeatCode', 'releaseSeat'],
@@ -537,12 +537,6 @@ const ROOT_CLASSIFICATIONS = {
     ['playerSeats', 'seatPlans'],
     CATEGORY.BROWSER,
     "seat plans (Application API v2.98.0): the seat check and a holder's plans; neither SDK wraps them yet, and a caller sends its own document",
-  ),
-  ...classifyNames(
-    'Query',
-    ['signInQueue'],
-    CATEGORY.BROWSER,
-    'the places of waiting sign-ins in the sign-in line (Application API v2.99.0); neither SDK wraps it yet: it comes with the release that reads the line, CrowdyJS first',
   ),
   // Subscription.udpNotifications is deliberately NOT classified. It used to be
   // a native waiver — the native Connection receives the gameplay notifications

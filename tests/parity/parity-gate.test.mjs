@@ -19,8 +19,8 @@ const crowdyjs = resolveCrowdyJsPath(repo);
 
 test('pinned strict parity target and generated matrix pass', () => {
   assert.deepEqual(assertCrowdyJsParityTarget(repo, crowdyjs), {
-    version: '18.44.1',
-    commit: 'e81e294e222e872ac9821bbdc22850979e45bc1f',
+    version: '18.45.0',
+    commit: '0ebddc95d0f0e5e01da3e4fe69f1280b49e8530f',
   });
   const result = runParity(
     '--check',

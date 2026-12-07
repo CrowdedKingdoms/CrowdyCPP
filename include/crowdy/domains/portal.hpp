@@ -56,10 +56,6 @@ struct AcceptedLegalDocument {
 /// signInWithMinecraft()'s input (ck-api v2.60.0). Every field but parentalConfirmation is
 /// required.
 struct MinecraftSignInParams {
-  /// The ticket a refused try of this sign-in was handed (graphql::signInQueueOf(); 0.99.0,
-  /// Application API v2.99.0). Empty on the first try. It is sent only when it can be a
-  /// ticket, so a sign-in without one sends what 0.98.1 sent.
-  std::string queueTicket;
   /// The app minecraftChallenge() was asked for.
   std::string appId;
   /// The Minecraft account name the game is signed in with (1-16 letters, digits and
@@ -79,6 +75,11 @@ struct MinecraftSignInParams {
   /// Every document AuthAPI::playerLegalDocuments() and appRequiredDocuments(appId) name, at
   /// those versions, as the player accepted them in the game.
   std::vector<AcceptedLegalDocument> acceptedDocuments;
+  /// The ticket a refused try of this sign-in was handed (graphql::signInQueueOf(); 0.99.0,
+  /// Application API v2.99.0). Empty on the first try. It is sent only when it can be a
+  /// ticket, so a sign-in without one sends what 0.98.1 sent. The last
+  /// member, so a program that fills the struct by position builds as before.
+  std::string queueTicket;
 };
 
 /// The refresh selection, with and without the current replication server.

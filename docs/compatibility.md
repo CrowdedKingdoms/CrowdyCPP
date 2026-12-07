@@ -2,7 +2,7 @@
 
 CrowdyCPP 0.98.1 passes the strict portable-parity gate against CrowdyJS
 **18.44.1**. The gate pins CrowdyJS commit
-`16a4504be08e4fe706a3b812bbbfcad2f01eb882` (`dev/v18.44.1`; `crowdyjsParityTarget` in
+`e81e294e222e872ac9821bbdc22850979e45bc1f` (`dev/v18.44.1`; `crowdyjsParityTarget` in
 `package.json`); see [`parity-matrix.md`](parity-matrix.md) for the generated
 method-by-method evidence. Native equivalents and browser exclusions remain
 intentional, so this does not claim identical transports or browser behavior.

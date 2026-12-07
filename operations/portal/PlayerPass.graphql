@@ -1,0 +1,6 @@
+query PlayerPass {
+  playerPass {
+    pass
+    expiresAt
+  }
+}

@@ -1180,6 +1180,7 @@ void testResends() {
     if (f.name == "busy" && n == 1) return {2, "rate limited: a player may make 120 calls per 10000 ms; retry in 30 ms"};
     if (f.name == "lost" && n <= 2) return {8, "host went away"};
     if (f.name == "plain") return {8, "host went away"};
+    if (f.name == "held") return {8, "START_FAILED: the hub's start failed; the platform tries it again"};
     if (f.name == "buy" && n == 1) return {1, "kit:unavailable: the player's hub did not answer; send it again"};
     if (f.name == "buy-plain") return {1, "kit:unavailable: no answer"};
     return {0, Json::parse("7").toMsgpack()};
@@ -1216,6 +1217,17 @@ void testResends() {
   rt->call("arena", "m1", "plain", JVal(), [&](KitReply r) { plain = r; });
   CHECK(gw.until([&] { return plain.has_value(); }));
   CHECK(plain->status == ExecStatus::Unavailable);
+  CHECK_EQ(gw.calls.size(), 1u);
+
+  // A hub whose own start failed is held back (ck-exec 0.28.0): the call is not sent again,
+  // action id or not, and the caller is told at once.
+  n = 0;
+  gw.calls.clear();
+  std::optional<KitReply> held;
+  rt->call("arena", "m1", "held", JVal::object({{"x", JVal(1)}}), [&](KitReply r) { held = r; }, action);
+  CHECK(gw.until([&] { return held.has_value(); }));
+  CHECK(held->status == ExecStatus::Unavailable);
+  CHECK(held->startFailed());
   CHECK_EQ(gw.calls.size(), 1u);
 
   // A hub that could not hear from another refuses `unavailable` and keeps no receipt: a call

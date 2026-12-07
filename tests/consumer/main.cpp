@@ -73,6 +73,18 @@ int main() {
   const crowdy::domains::VoxelUpdatesDeletion deletion;
   if (listing.maxPlayers != 0 || deletion.complete || deletion.edits != "0") return 1;
   if (crowdy::graphql::kRediscoverProbeTimeoutMs != 10000) return 1;
+  // 0.97.0, the player pass: the reply helpers, the pass and its bound, the token's field.
+  const crowdy::domains::ExecReply wanted{crowdy::domains::ExecStatus::Denied, "PASS_REQUIRED: vouch first"};
+  if (!wanted.passRequired() || wanted.passInvalid()) return 1;
+  if (crowdy::domains::kExecPlayerPassMaxBytes != 2048) return 1;
+  if (!crowdy::domains::PlayerPass{}.pass.empty()) return 1;
+  if (crowdy::domains::AppTokenResponse{}.playerPass.has_value()) return 1;
+  // 0.97.1: the token answers select the pass, and the refusal of a session token is read.
+  if (crowdy::domains::PortalAPI::kAppTokenFields.find("launchUrl playerPass runtimeGate") == std::string_view::npos) return 1;
+  if (crowdy::graphql::kAppTokenRequiredCode != "APP_TOKEN_REQUIRED" || crowdy::graphql::appTokenRequiredOf({})) return 1;
+  if (crowdy::domains::PortalAPI::kPlayerPassDocument.find("playerPass") == std::string_view::npos) return 1;
+  if (crowdy::domains::ExecAPI::kSetExecCallAsPolicyDocument.find("requiresPass") == std::string_view::npos) return 1;
+
   // The connection's own timeout, apart from the request's, and the one question a move asks.
   if (crowdy::ClientConfig{}.connectTimeoutMs != crowdy::graphql::kDefaultConnectTimeoutMs) return 1;
   if (crowdy::graphql::HttpRequest{}.connectTimeoutMs != 5000) return 1;
@@ -83,6 +95,23 @@ int main() {
   requestOnly.appId = "107209219611648";
   const crowdy::RediscoverResult none;
   if (none.moved || none.onSharedOrigin || none.nowhereElse || !none.endpoint.empty()) return 1;
+
+  // 0.98.0, reached through the umbrella only: the version, the checked policy reader, the
+  // fleet session's two requests, the player read's selection and the refusal reader.
+  if (crowdy::kVersion != std::string_view(CROWDYCPP_VERSION) || crowdy::kVersionMinor != 98) return 1;
+  if (crowdy::domains::ExecCallAsPolicy::of(crowdy::graphql::Json::parse(R"({"appId":"7"})"))) return 1;
+  crowdy::replication::FleetConfig fleetConfig;
+  if (!fleetConfig.namedRefusals || !fleetConfig.playerNotices) return 1;
+  crowdy::replication::FleetPlayerChanged::What what;
+  what.comm = true;
+  const crowdy::domains::FleetPlayerReadSelection selection = what;
+  if (!selection.comm || selection.groups) return 1;
+  crowdy::domains::ExecReply held{crowdy::domains::ExecStatus::Unavailable, "START_FAILED: x"};
+  if (!held.startFailed()) return 1;
+  crowdy::graphql::GraphQLOutcome outcome;
+  if (crowdy::graphql::refusedOnlyForUnknownField(outcome, "T", "f")) return 1;
+  if (crowdy::graphql::kRedirectNotFollowed.empty()) return 1;
+  (void)crowdy::graphql::curlWebSocketTransportBuilt();
 
   return 0;
 }

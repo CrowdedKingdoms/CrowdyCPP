@@ -94,7 +94,18 @@ void testSpscRing() {
 
 }  // namespace
 
+void testStatusAndResultNameTheirErrorAlike() {
+  // 0.98.0: Status::error() beside Status::code, as Result<T>::error().
+  const Status failed = Errc::NotCarried;
+  CHECK(failed.error() == Errc::NotCarried && failed.error() == failed.code && !failed.ok());
+  CHECK(Status{}.error() == Errc::Ok);
+  const Result<int> refused = Errc::NotCarried;
+  CHECK(refused.error() == failed.error());
+  static_assert(Status(Errc::Timeout).error() == Errc::Timeout);
+}
+
 int main() {
+  testStatusAndResultNameTheirErrorAlike();
   testEndianHelpers();
   testHmacKnownVector();
   testActorUuid();

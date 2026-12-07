@@ -29,6 +29,17 @@ function projectVersion() {
   return match[1];
 }
 
+test('crowdy/version.hpp states the CMake project version', () => {
+  // The header is written by hand so that a program handed the SDK as source has it too.
+  const header = read('include/crowdy/version.hpp');
+  const [major, minor, patch] = projectVersion().split('.');
+  const defined = (name) => new RegExp(`^#define ${name} (.+)$`, 'mu').exec(header)?.[1];
+  assert.equal(defined('CROWDYCPP_VERSION_MAJOR'), major);
+  assert.equal(defined('CROWDYCPP_VERSION_MINOR'), minor);
+  assert.equal(defined('CROWDYCPP_VERSION_PATCH'), patch);
+  assert.equal(defined('CROWDYCPP_VERSION'), `"${projectVersion()}"`);
+});
+
 test('package.json version matches the CMake project version', () => {
   assert.equal(JSON.parse(read('package.json')).version, projectVersion());
 });

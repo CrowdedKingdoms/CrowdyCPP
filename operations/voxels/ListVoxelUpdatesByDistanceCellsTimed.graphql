@@ -2,6 +2,7 @@ query ListVoxelUpdatesByDistanceCellsTimed($input: ListVoxelUpdatesByDistanceInp
   listVoxelUpdatesByDistance(input: $input) {
     limit
     skip
+    completeThrough
     chunks {
       coordinates {
         x

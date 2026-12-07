@@ -19,7 +19,7 @@ Bumping the minor also means updating `project(CrowdyCPP VERSION ...)` in
 `CMakeLists.txt`, the `find_package(CrowdyCPP <minor> ...)` request in
 `tests/consumer/CMakeLists.txt`, `version` in `package.json`, the target
 line in `README.md`, both `version` fields in `package-lock.json`, the
-four `CROWDYCPP_VERSION` macros in `include/crowdy/version.hpp` (0.98.0), and the
+four `CROWDYCPP_VERSION` macros in `include/crowdy/version.hpp` (0.98.1), and the
 version `docs/compatibility.md` attaches its parity claim to. The Opus job in
 `.github/workflows/ci.yml` writes a consumer of its own with the same
 `find_package` request; move it too (the gate below reads it). The consumer test

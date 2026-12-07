@@ -1,4 +1,4 @@
-// What 0.98.0 carries of Application API v2.97.0 and ck-exec 0.28.0 (CrowdyJS 18.44.0):
+// What 0.98.0 carries of Application API v2.97.0 and ck-exec 0.28.0 (CrowdyJS 18.44.1):
 // fleetSessions().playerChanges and readPlayer, RequestOptions::bearer, `completeThrough` on
 // the stored-edits reads with its fallback, `newestCreatedAt`, the usage calls, the
 // `execInstances` filter and fields, `execAppStatus.heldBack`, ExecReply::startFailed, and a
@@ -111,14 +111,16 @@ void testStoredEditsAskForCompleteThrough() {
 }
 
 void testEachHeaderDocumentIsTheGeneratedOnePlusTheField() {
-  // The fallback sends the generated document: the two must differ by that one field.
+  // The fallback sends the same operation less the field: the two must differ by that one
+  // field. Since 0.98.1 the document with the field is the generated one, and the fallback
+  // is written in the header.
   const std::pair<std::string_view, std::string_view> pairs[] = {
       {domains::VoxelsAPI::kListVoxelUpdatesByDistanceDocument,
-       gen::voxels::kListVoxelUpdatesByDistanceDocument},
+       domains::VoxelsAPI::kListVoxelUpdatesByDistanceFallbackDocument},
       {domains::VoxelsAPI::kListVoxelUpdatesByDistanceCellsDocument,
-       gen::voxels::kListVoxelUpdatesByDistanceCellsDocument},
+       domains::VoxelsAPI::kListVoxelUpdatesByDistanceCellsFallbackDocument},
       {domains::VoxelsAPI::kListVoxelUpdatesByDistanceCellsTimedDocument,
-       gen::voxels::kListVoxelUpdatesByDistanceCellsTimedDocument},
+       domains::VoxelsAPI::kListVoxelUpdatesByDistanceCellsTimedFallbackDocument},
   };
   for (const auto& [with, without] : pairs) {
     std::string stripped(with);
@@ -144,7 +146,7 @@ void testFallsBackOnlyOnTheExactRefusal(int status) {
   const graphql::Json first = bodyOf(rig.http->requests[0]), second = bodyOf(rig.http->requests[1]);
   CHECK(has(first["query"].asString(), "completeThrough"));
   CHECK(!has(second["query"].asString(), "completeThrough"));
-  CHECK_EQ(second["query"].asString(), std::string(gen::voxels::kListVoxelUpdatesByDistanceDocument));
+  CHECK_EQ(second["query"].asString(), std::string(domains::VoxelsAPI::kListVoxelUpdatesByDistanceFallbackDocument));
   CHECK_EQ(first["variables"].dump(), second["variables"].dump());
   CHECK_EQ(page["chunks"].size(), 1u);
   // Null, never absent, for the caller who reads it.
@@ -160,13 +162,13 @@ void testFallsBackOnlyOnTheExactRefusal(int status) {
   (void)rig.voxels.listInRegionCells("7", cells);
   CHECK_EQ(rig.http->requests.size(), 4u);
   CHECK_EQ(bodyOf(rig.http->requests[3])["query"].asString(),
-           std::string(gen::voxels::kListVoxelUpdatesByDistanceCellsDocument));
+           std::string(domains::VoxelsAPI::kListVoxelUpdatesByDistanceCellsFallbackDocument));
   bool called = false;
   rig.voxels.listInRegionCellsTimedAsync("7", cells, [&](graphql::GraphQLOutcome) { called = true; });
   CHECK(called);
   CHECK_EQ(rig.http->requests.size(), 5u);
   CHECK_EQ(bodyOf(rig.http->requests[4])["query"].asString(),
-           std::string(gen::voxels::kListVoxelUpdatesByDistanceCellsTimedDocument));
+           std::string(domains::VoxelsAPI::kListVoxelUpdatesByDistanceCellsTimedFallbackDocument));
 }
 
 void testAsyncFallsBackTheSameWay() {
@@ -268,7 +270,9 @@ void testCountAnswersNewestCreatedAt() {
   CHECK_EQ(query, std::string(domains::VoxelsAPI::kVoxelUpdateCountDocument));
   CHECK(has(query, "newestCreatedAt"));
   // It is the generated document and that one field.
-  CHECK(!has(gen::voxels::kVoxelUpdateCountDocument, "newestCreatedAt"));
+  // Generated since 0.98.1, when the published schema took the field: the same document.
+  CHECK(has(gen::voxels::kVoxelUpdateCountDocument, "newestCreatedAt"));
+  CHECK_EQ(std::string(domains::VoxelsAPI::kVoxelUpdateCountDocument), std::string(gen::voxels::kVoxelUpdateCountDocument));
 }
 
 void testARefusedWriteIsReadByTheBusyReaderAndNotSentAgain() {

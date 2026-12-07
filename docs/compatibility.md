@@ -1,11 +1,13 @@
 # SDK and Game API compatibility
 
-CrowdyCPP 0.98.0 passes the strict portable-parity gate against CrowdyJS
-**18.44.0**. The gate pins CrowdyJS commit
-`aa13593c6d4071bd5af5f12d95fab5c490a52a03` (`dev/v18.44.0`; `crowdyjsParityTarget` in
+CrowdyCPP 0.98.1 passes the strict portable-parity gate against CrowdyJS
+**18.44.1**. The gate pins CrowdyJS commit
+`e81e294e222e872ac9821bbdc22850979e45bc1f` (`dev/v18.44.1`; `crowdyjsParityTarget` in
 `package.json`); see [`parity-matrix.md`](parity-matrix.md) for the generated
 method-by-method evidence. Native equivalents and browser exclusions remain
 intentional, so this does not claim identical transports or browser behavior.
+
+0.98.1 changes no call and needs what 0.98.0 needs. The published schema carries Application API v2.100.0 since December 2026, so `schema.gql` is synced to it and the nine documents 0.98.0 wrote in its headers are generated from `operations/` (`operations/fleetSessions/PlayerChanges.graphql`, `operations/usage/OrgTokenOperations.graphql` and `AppGraphqlOperations.graphql`, `operations/voxels/VoxelUpdateCount.graphql` and the three stored-edits reads, and `ExecInstances` and `ExecAppStatus` in `operations/exec/Exec.graphql`): eight byte for byte what 0.98.0 sent, and `ExecInstances` with each argument on its own line. The three stored-edits reads without `completeThrough`, which are sent once an Application API has refused that field, are written in the header (`VoxelsAPI::kListVoxelUpdatesByDistanceFallbackDocument` and its two siblings), and `session::ChunkStore` sends the timed one, as before. The pin is CrowdyJS 18.44.1, whose `schema.gql` is the same schema, so the two match and the matrix lists no schema difference. Receiving on any connection is as fast as in 0.97.1 again: 0.98.0 was 7%% slower on plain bundles and 9%% on signed ones (`benchmarks/README.md`). The eighteen root fields Application API v2.98.0 to v2.100.0 added (seat plans, the sign-in line) are not wrapped, as in CrowdyJS 18.44.1: the matrix classifies each. 0.98.0 did not leave dev, so 0.98.1 is the first release after 0.96.1 on test and prod.
 
 0.98.0 mirrors CrowdyJS 18.44.0. Its requirements, by platform release:
 
@@ -14,7 +16,7 @@ intentional, so this does not claim identical transports or browser behavior.
 - **ck-exec 0.28.0** for `ExecReply::startFailed()`: an `Unavailable` reply whose message starts `START_FAILED: `. The kit runtime does not send such a call again.
 - **No newer platform release** for `fleetSessions().readPlayer` (one request with the player's token, `RequestOptions::bearer`), `ExecConnection::describe`, `ExecCallAsPolicy::of`, `exec().requiresPass`, `AppTokenResponse::userIdUint64`, and `crowdy/version.hpp`.
 
-Application API v2.97.0 and ck-exec 0.28.0 have been on dev since December 2, 2026; test and production run v2.96.0 and 0.27.0. **0.98.0 stays on dev:** see the schema paragraph below. Three things differ from CrowdyJS 18.44.0 on purpose. CrowdyJS drops `completeThrough` from its document to ask again; this SDK holds both documents, and a test holds them to differ by that field alone. CrowdyJS passes a refusal's player to `genericError` as a fourth argument; here it is `GenericError::playerGameTokenId`. `FleetSendRefused::messageType` and `actorUpdate()` are this SDK's only. `session::ChunkStore` still reads stored edits with the generated document, without `completeThrough`.
+Application API v2.97.0 and ck-exec 0.28.0 have been on dev since December 2, 2026; test and production run v2.96.0 and 0.27.0. **0.98.0 stays on dev:** see the schema paragraph below. Three things differ from CrowdyJS 18.44.0 on purpose. CrowdyJS drops `completeThrough` from its document to ask again; this SDK holds both documents, and a test holds them to differ by that field alone. CrowdyJS passes a refusal's player to `genericError` as a fourth argument; here it is `GenericError::playerGameTokenId`. `FleetSendRefused::messageType` and `actorUpdate()` are this SDK's only. `session::ChunkStore` still reads stored edits without `completeThrough`.
 
 No transport follows an HTTP redirect, as in CrowdyJS 18.44.0: a 3xx from any transport is a failure whose text is `graphql::kRedirectNotFollowed` (CrowdyJS `REDIRECT_NOT_FOLLOWED`, the same words), and a transport a caller supplies must hand the 3xx back.
 
@@ -32,7 +34,7 @@ No transport follows an HTTP redirect, as in CrowdyJS 18.44.0: a 3xx from any tr
 
 Application API v2.95.1 has been on dev, test, and prod since December 2, 2026. Two things differ from CrowdyJS 18.42.0 on purpose. A CrowdyJS client moves nothing on a refresh while its realtime connection is wanted, because its requests and its socket share an instance; here the requests move and an open socket stays. CrowdyJS follows the answer of the caller's own re-discovery callback as given; here it is held to `graphql::whyNotFollow`, as it was held to the estate before.
 
-**The schema snapshot trails CrowdyJS's by one Application API release.** `schema.gql` is the published SDL (the docs site's, synced on December 2, 2026), which carries Application API v2.96.0. CrowdyJS 18.44.0 copies the Application API's dev schema, v2.97.0. The matrix lists the 23 differences, each covered: nine documents that select what v2.97.0 added are written in headers (`FleetSessionsAPI::kPlayerChangesDocument`, `UsageAPI::kOrgTokenOperationsDocument` and `kAppGraphqlOperationsDocument`, `VoxelsAPI::kVoxelUpdateCountDocument` and the three stored-edits documents, `ExecAPI::kExecInstancesDocument` and `kExecAppStatusDocument`), and `tests/parity/header-documents.test.mjs` holds what the published schema refuses in each. A release that carries such a group stays on dev. The patch release after it, 0.98.1, generates the documents once the published schema carries v2.97.0, and is the one that is promoted. This is the third time (0.96.0, 0.97.0, 0.98.0).
+**In 0.98.0 the schema snapshot trailed CrowdyJS's by one Application API release.** Its `schema.gql` was the published SDL at v2.96.0 while CrowdyJS 18.44.0 copied the Application API's dev schema, v2.97.0; its matrix listed the 23 differences, each covered by a document written in a header. A release that carries such a group stays on dev, and 0.98.0 did. 0.98.1 removed the group (above).
 
 0.95.1 changes no calls. The libcurl WebSocket transport compiles with MSVC, and CMake no longer drops it when the configure-time `ws`/`wss` probe cannot start. `makeCurlWebSocketTransport()` still returns null unless the linked libcurl is 8.13 or newer and advertises `ws` and `wss`.
 
@@ -141,7 +143,7 @@ fixtures reproducible, whereas a moving head is the "same-version moving branch"
 the pin exists to prevent. Moving the version is a separate, deliberate act; see
 [`release-checklist.md`](release-checklist.md).
 
-| Surface | CrowdyCPP 0.98.0 | CrowdyJS 18.44.0 | Required public API generation |
+| Surface | CrowdyCPP 0.98.1 | CrowdyJS 18.44.1 | Required public API generation |
 |---|---|---|---|
 | Core Management and Game GraphQL | Supported for players, developers and org-admins; nothing only a super-admin or an operator can call (0.51.0) | The same audience (18.0.1) | Current published Management + Game SDL |
 | Org-managed players | `portal().adoptAppToken` (refuses a `cko_` org token) and `exchangeManagedPlayerAssertion`; `admin().managedPlayers()` (`list`, `get`, `provision`, `update`, `endSessions`, `remove`, `settings`, `signingKeys`, `registerSigningKey`, `revokeSigningKey`, `appModsEnabled`, `setAppMods`); `admin().organizations().revokeToken(id, endSessions)`; `graphql::assertionRejectedOf`, `managedPlayerNotAllowedOf` (0.68.0); `graphql::orgLegalAcceptanceRequiredOf` and the addendum fields on `settings` (0.69.0). No org-token mint and no addendum acceptance; `removeMany` (up to 100 a call, each external id answered `DELETED`, `NOT_FOUND`, or `LEGAL_HOLD`), the fleet limits on `settings`, and `AppTokenResponse::userId` (0.95.0); `fleetSessionsOpen` on `settings` (0.96.0) | The same, with `client.managedPlayers`, `organizations.revokeToken(id, { endSessions })` (18.16.0) and `orgLegalAcceptanceRequiredOf` (18.17.0); `managedPlayers.deleteMany`, the fleet limits, and `AppTokenResponse.userId` (18.41.0); `fleetSessionsOpen` (18.42.0) | ck-api `v2.52.0` (dev); dev, test and prod since `v2.53.0`, after the organization's admin accepts the Org-Managed Players Addendum in Studio; `deleteManagedPlayers` and `userId` on every app-token answer need Application API `v2.90.0`, the fleet limits `v2.89.0`; `settings` needs `v2.95.0` since 0.96.0 (it selects `fleetSessionsOpen`) |

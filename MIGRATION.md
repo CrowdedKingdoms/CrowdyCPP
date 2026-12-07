@@ -1,5 +1,28 @@
 # CrowdyCPP migration notes
 
+## 0.98.1 The same release for test and production, and the receive path at 0.97.1's speed
+
+Pinned to CrowdyJS 18.44.1. **Nothing in your code changes**: no call, argument, type, or default differs from
+0.98.0, and it needs the platform releases 0.98.0 needs (below). 0.98.0 stayed on dev, so this is the first
+release after 0.96.1 with a `test` and a `prod` tag. If you come from 0.96.1 or 0.97.x, read the 0.98.0 entry
+below: everything in it applies.
+
+- **The documents are the same requests.** The nine GraphQL documents 0.98.0 wrote in its headers are
+  generated from the published schema, which carries Application API v2.100.0. Eight are byte for byte what
+  0.98.0 sent. `ExecAPI::kExecInstancesDocument` differs in white space only: each argument is on its own
+  line. The constants keep their names.
+- **Three constants are new**: `VoxelsAPI::kListVoxelUpdatesByDistanceFallbackDocument`,
+  `kListVoxelUpdatesByDistanceCellsFallbackDocument`, and `kListVoxelUpdatesByDistanceCellsTimedFallbackDocument`,
+  the three stored-edits reads without `completeThrough`. `listByDistance` and its region forms send them
+  once an Application API has refused the field, as 0.98.0 did with the generated documents of that day.
+  `session::ChunkStore` sends the timed one, as before.
+- **If you used `gen::voxels::kListVoxelUpdatesByDistance...Document` or `gen::voxels::kVoxelUpdateCountDocument`
+  directly**, they now select `completeThrough` and `newestCreatedAt`, which need Application API v2.97.0.
+  Use the `VoxelsAPI` calls, which fall back, or the fallback constants.
+- **Receiving is as fast as in 0.97.1 again.** 0.98.0 added a test to the branch that reads a refusal, and
+  the compiler's code for every received message became about 30 ns slower: 7% on plain bundles, 9% on signed
+  ones. The test is the same and is now out of line. Nothing is read or delivered differently.
+
 ## 0.98.0 A refusal names its player, notices of a carried player's change, and Application API v2.97.0
 
 Pinned to CrowdyJS 18.44.0, which carries the same. This is the SDK's part of cks-minecraft-mod MC-36 and MC-37.

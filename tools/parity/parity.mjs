@@ -91,6 +91,20 @@ const SCHEMA_BASELINE = {
   // documents from the headers to operations/, and removed it. The same thing twice (0.94.0,
   // 0.96.0): a release that carries a dated group like these stays on dev, and the patch
   // release that removes it is the one that is promoted.
+
+  // The group of 2026-12-02 that lived here (CrowdyCPP 0.98.0, the pin at CrowdyJS 18.44.0:
+  // playerChanges, orgTokenOperations, the held-back instances, `completeThrough`,
+  // `newestCreatedAt`, and `to` and `calls` on appGraphqlOperations, 23 entries, which
+  // Application API v2.97.0 added and the published SDL did not carry) went stale when the
+  // docs reached production with the schema of v2.100.0. 0.98.1 synced the snapshot, moved
+  // the nine documents from the headers to operations/, and removed it. The third time
+  // (0.94.0, 0.96.0, 0.98.0), with one thing new: the pinned CrowdyJS 18.44.0 carried
+  // v2.97.0's schema on dev and would have carried v2.100.0's on test and prod, where a
+  // promotion resyncs it, so no tree could have been green against both. CrowdyJS 18.44.1
+  // carries v2.100.0's on every tier. BEFORE A PIN, CHECK THAT THE PINNED CrowdyJS's
+  // schema.gql IS THE ONE test AND prod SERVE (`git diff <tag>:schema.gql` against the
+  // Application API's schema on each tier, in canonical form: `scripts/schema-sync.mjs
+  // --game <file>` on each and compare).
 };
 
 const ROOT_CLASSIFICATIONS = {
@@ -479,6 +493,65 @@ const ROOT_CLASSIFICATIONS = {
     CATEGORY.BROWSER,
     "asked by Studio's hosted sign-in page when a player cancels; CrowdyJS does not wrap it",
   ),
+  // Application API v2.98.0 to v2.100.0 (CrowdyCPP 0.98.1, the pin at CrowdyJS 18.44.1,
+  // whose schema.gql is v2.100.0's): seat plans, and the sign-in line. CrowdyJS 18.44.1
+  // wraps none of them, so the matrix has no method to hold this SDK to. Three kinds.
+  //
+  // The operator's switches and reads, each "Operator only" in its own description. On
+  // tests/parity/sdk-audience.test.mjs's platform-only list.
+  ...classifyNames(
+    'Mutation',
+    ['reprocessTebexEvent', 'setSignInQueue', 'setTebexSeatPackage', 'setTebexSeats'],
+    CATEGORY.BROWSER,
+    'operator only: the switch of the sign-in line, and the seat seller\'s webhook and packages; the SDK wraps nothing for platform roles (tooling calls it directly)',
+  ),
+  ...classifyNames(
+    'Query',
+    ['signInQueueState', 'tebexSeatsStatus', 'tebexWebhookEvents'],
+    CATEGORY.BROWSER,
+    'operator only: the state of the sign-in line, and of the seat seller\'s webhook; the SDK wraps nothing for platform roles (tooling calls it directly)',
+  ),
+  // Support's calls on a seat plan: an admin of the app's organization with manage_players,
+  // or an operator, each recorded with its reason. A person's tool, made in Studio or by
+  // hand. CrowdyJS wraps none of them.
+  ...classifyNames(
+    'Mutation',
+    ['assignSeat', 'grantSeatPlan', 'setSeatPlanRevoked'],
+    CATEGORY.BROWSER,
+    "support's changes to a seat plan (an organization admin with manage_players, or an operator); a person's tool, and CrowdyJS wraps none of them",
+  ),
+  ...classifyNames(
+    'Query',
+    ['seatPlanRecords'],
+    CATEGORY.BROWSER,
+    "support's read of seat plans in full, with their payments and audit trail (an organization admin with manage_players, or an operator); a person's tool, and CrowdyJS does not wrap it",
+  ),
+  // What a game server, or a signed-in player's join page, calls: the seat check and a
+  // plan holder's calls (an org token with the scope seats:manage, or the player's own
+  // token), and the read of places in the sign-in line. THESE ARE CALLS A NATIVE GAME
+  // SERVER MAKES, and neither SDK wraps them yet: a caller sends its own document. They are
+  // listed here, and not as portable gaps, because the matrix reads from CrowdyJS toward
+  // this SDK and CrowdyJS 18.44.1 has no method for them. The release that reads the
+  // sign-in line (CrowdyJS first) wraps signInQueue; when CrowdyJS wraps one of these the
+  // class scan lists the method, and its entry here is deleted with the wrapper.
+  ...classifyNames(
+    'Mutation',
+    ['beginSeatCheckout', 'issueSeatCode', 'redeemSeatCode', 'releaseSeat'],
+    CATEGORY.BROWSER,
+    "seat plans (Application API v2.98.0): a game server's or a plan holder's calls; neither SDK wraps them yet, and a caller sends its own document",
+  ),
+  ...classifyNames(
+    'Query',
+    ['playerSeats', 'seatPlans'],
+    CATEGORY.BROWSER,
+    "seat plans (Application API v2.98.0): the seat check and a holder's plans; neither SDK wraps them yet, and a caller sends its own document",
+  ),
+  ...classifyNames(
+    'Query',
+    ['signInQueue'],
+    CATEGORY.BROWSER,
+    'the places of waiting sign-ins in the sign-in line (Application API v2.99.0); neither SDK wraps it yet: it comes with the release that reads the line, CrowdyJS first',
+  ),
   // Subscription.udpNotifications is deliberately NOT classified. It used to be
   // a native waiver — the native Connection receives the gameplay notifications
   // directly — but CrowdyCPP subscribes to it for real since 0.20.0, selecting
@@ -696,6 +769,10 @@ const CLASS_CLASSIFICATIONS = {
 };
 
 const METHOD_ALIASES = {
+  // CrowdyJS 18.44.0 gives ExecConnection a toJSON (and Node's inspect hook) so that a
+  // logged connection never shows its connect token. C++ prints nothing by itself;
+  // describe() is the same line for a log: host, server, open, closed, subscriptions.
+  'ExecConnection.toJSON': 'describe',
   // CrowdyJS 15.0.0 calls it `register`; C++ cannot, because `register` was a
   // reserved keyword until C++17 and reads badly beside `registerUser`'s async
   // twin. The pair became load-bearing when the dev-auth bypass was deleted and
@@ -1275,6 +1352,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'FLEET_CARRY_RESULT_BYTES',
       'FLEET_MAX_DATAGRAM_BYTES',
       'FLEET_MAX_DELIVERY_PLAYERS',
+      'FLEET_NAMED_REFUSAL_BYTES',
+      'FLEET_PLAYER_CHANGED_BYTES',
+      'FLEET_REFUSAL_BYTES',
       'FLEET_RELEASED_BYTES',
       'FLEET_TOKEN_CHARS',
       'FleetCarryInput',
@@ -1285,6 +1365,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'FleetId',
       'FleetInbound',
       'FleetParseOptions',
+      'FleetPlayerChange',
+      'FleetPlayerChangedFrame',
+      'FleetRefusalFrame',
       'FleetReleaseReason',
       'FleetReleasedFrame',
       'SessionReleaseReason',
@@ -1294,6 +1377,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'parseFleetCarryResult',
       'parseFleetDatagram',
       'parseFleetDelivery',
+      'parseFleetPlayerChanged',
+      'parseFleetRefusal',
       'parseFleetReleased',
       'serializeFleetCarry',
       'serializeFleetRelease',
@@ -1307,6 +1392,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FLEET_CARRY_RESULT_BYTES: 'kCarryResultSize',
       FLEET_MAX_DATAGRAM_BYTES: 'kMaxReceiveDatagramSize',
       FLEET_MAX_DELIVERY_PLAYERS: 'kMaxDeliveryRecipients',
+      FLEET_NAMED_REFUSAL_BYTES: 'kNamedGenericErrorSize',
+      FLEET_PLAYER_CHANGED_BYTES: 'kPlayerChangedSize',
+      FLEET_REFUSAL_BYTES: 'kGenericErrorSize',
       FLEET_RELEASED_BYTES: 'kReleasedSize',
       FLEET_TOKEN_CHARS: 'kTokenOctets',
       FleetCarryInput: 'encodeFleetCarryPayload',
@@ -1317,6 +1405,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetId: 'int64_t',
       FleetInbound: 'FleetHandlers',
       FleetParseOptions: 'verifyBoundControl',
+      FleetPlayerChange: 'FleetPlayerChange',
+      FleetPlayerChangedFrame: 'FleetPlayerChangedView',
+      FleetRefusalFrame: 'FleetRefusalView',
       FleetReleaseReason: 'FleetReleaseReason',
       FleetReleasedFrame: 'FleetReleasedView',
       SessionReleaseReason: 'ReleaseReason',
@@ -1326,6 +1417,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       parseFleetCarryResult: 'parseFleetCarryResult',
       parseFleetDatagram: 'verifyFleetFrame',
       parseFleetDelivery: 'parseFleetDelivery',
+      parseFleetPlayerChanged: 'parseFleetPlayerChanged',
+      parseFleetRefusal: 'parseFleetRefusal',
       parseFleetReleased: 'parseFleetReleased',
       serializeFleetCarry: 'encodeFleetCarryPayload',
       serializeFleetRelease: 'encodeFleetReleasePayload',
@@ -1337,6 +1430,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FLEET_CARRY_RESULT_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_MAX_DATAGRAM_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_MAX_DELIVERY_PLAYERS: 'include/crowdy/wire/protocol.hpp',
+      FLEET_NAMED_REFUSAL_BYTES: 'include/crowdy/wire/protocol.hpp',
+      FLEET_PLAYER_CHANGED_BYTES: 'include/crowdy/wire/protocol.hpp',
+      FLEET_REFUSAL_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_RELEASED_BYTES: 'include/crowdy/wire/protocol.hpp',
       FLEET_TOKEN_CHARS: 'include/crowdy/wire/protocol.hpp',
       FleetCarryInput: 'include/crowdy/wire/codec.hpp',
@@ -1347,6 +1443,9 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetId: 'include/crowdy/replication/fleet_session.hpp',
       FleetInbound: 'include/crowdy/replication/fleet_session.hpp',
       FleetParseOptions: 'include/crowdy/wire/codec.hpp',
+      FleetPlayerChange: 'include/crowdy/wire/protocol.hpp',
+      FleetPlayerChangedFrame: 'include/crowdy/wire/codec.hpp',
+      FleetRefusalFrame: 'include/crowdy/wire/codec.hpp',
       FleetReleaseReason: 'include/crowdy/replication/fleet_session.hpp',
       FleetReleasedFrame: 'include/crowdy/wire/codec.hpp',
       SessionReleaseReason: 'include/crowdy/wire/protocol.hpp',
@@ -1356,6 +1455,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       parseFleetCarryResult: 'include/crowdy/wire/codec.hpp',
       parseFleetDatagram: 'include/crowdy/wire/codec.hpp',
       parseFleetDelivery: 'include/crowdy/wire/codec.hpp',
+      parseFleetPlayerChanged: 'include/crowdy/wire/codec.hpp',
+      parseFleetRefusal: 'include/crowdy/wire/codec.hpp',
       parseFleetReleased: 'include/crowdy/wire/codec.hpp',
       serializeFleetCarry: 'include/crowdy/wire/codec.hpp',
       serializeFleetRelease: 'include/crowdy/wire/codec.hpp',
@@ -1370,9 +1471,11 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       'FleetHandlers',
       'FleetNotCarriedError',
       'FleetPlayer',
+      'FleetPlayerChanged',
       'FleetPlayerToken',
       'FleetPlayers',
       'FleetReleased',
+      'FleetSendRefused',
       'FleetSession',
       'FleetSessionConfig',
       'FleetSessionGrant',
@@ -1396,6 +1499,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetHandlers: 'FleetHandlers',
       FleetNotCarriedError: 'NotCarried',
       FleetPlayer: 'FleetPlayer',
+      FleetPlayerChanged: 'FleetPlayerChanged',
+      FleetSendRefused: 'FleetSendRefused',
       FleetPlayerToken: 'PlayerToken',
       FleetPlayers: 'FleetRecipients',
       FleetReleased: 'FleetReleased',
@@ -1417,6 +1522,8 @@ const CROSS_CUTTING_EXPORT_MODULES = {
       FleetHandlers: 'include/crowdy/replication/fleet_session.hpp',
       FleetNotCarriedError: 'include/crowdy/core/result.hpp',
       FleetPlayer: 'include/crowdy/replication/fleet_session.hpp',
+      FleetPlayerChanged: 'include/crowdy/replication/fleet_session.hpp',
+      FleetSendRefused: 'include/crowdy/replication/fleet_session.hpp',
       FleetPlayerToken: 'include/crowdy/replication/fleet_session.hpp',
       FleetPlayers: 'include/crowdy/replication/fleet_session.hpp',
       FleetReleased: 'include/crowdy/replication/fleet_session.hpp',
@@ -1809,7 +1916,6 @@ const CROSS_CUTTING_BEHAVIORS = {
   'fleet-not-present-report': {
     path: 'src/fleet/session.ts',
     markers: [
-      "genericError?(notification: Notified<'genericError'>, verified: boolean, keepalive: boolean): void;",
       'notPresent?(report: ActorNotPresent): void;',
       'notPresentEnded?(report: ActorNotPresent, end: NotPresentEnd): void;',
       'notPresent(player: FleetId, uuid: string): ActorNotPresent | null {',
@@ -1818,7 +1924,112 @@ const CROSS_CUTTING_BEHAVIORS = {
     ],
     classification: classification(
       CATEGORY.NATIVE,
-      "FleetHandlers::notPresent and notPresentEnded, GenericError::keepalive (a member where CrowdyJS passes a third argument), FleetSession::notPresent(player, uuid), and Stats::keepalivesRefused and notPresentReports: one report for a carried player's actor and place when realtime servers v0.51.0 refuse its keepalive, ended once as Accepted, Moved or Stopped. A player's own Connection and WorldSession make the same report (Handlers::notPresent, Connection::notPresent, WorldSessionConfig::onNotPresent), where CrowdyJS's player client sends no keepalive message of its own (0.95.0)",
+      "FleetHandlers::notPresent and notPresentEnded, GenericError::keepalive (a member where CrowdyJS passes a third argument), FleetSession::notPresent(player, uuid), and Stats::keepalivesRefused and notPresentReports: one report for a carried player's actor and place when realtime servers v0.51.0 refuse its keepalive, ended once as Accepted, Moved or Stopped. From realtime servers v0.52.0 the refusal names its player, so the report is made whatever the session's send rate (0.98.0; fleet-named-refusals). A player's own Connection and WorldSession make the same report (Handlers::notPresent, Connection::notPresent, WorldSessionConfig::onNotPresent), where CrowdyJS's player client sends no keepalive message of its own (0.95.0)",
+    ),
+  },
+  // CrowdyJS 18.44.0 (CrowdyCPP 0.98.0): realtime servers v0.52.0. The markers go stale
+  // when that source changes, and the notes say where the two SDKs differ on purpose.
+  'fleet-named-refusals': {
+    path: 'src/fleet/session.ts',
+    markers: [
+      'namedRefusals?: boolean;',
+      'async setNamedRefusals(on: boolean): Promise<void> {',
+      '    player?: string | null,',
+      'sendRefused?(refused: FleetSendRefused): void;',
+      'namedRefusalsReceived: number;',
+      'sendRefusalsNotCarried: number;',
+      'ownSendsRefused: number;',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      "FleetConfig::namedRefusals (true) and FleetSession::setNamedRefusals / namedRefusals() ask for FLEET_NAMED_REFUSAL (capability bit 16); a fleet session reads a refusal of 3 or 11 bytes (wire::parseFleetRefusal) and takes the player from an 11-byte one only when the frame verified. GenericError::named and playerGameTokenId are members where CrowdyJS passes a fourth argument (namesPlayer(), sessionsOwn()); FleetHandlers::sendRefused is called for every verified named refusal with FleetSendRefused (named, carried, heartbeat, messageType, unauthorized(), actorUpdate()), and for a three-byte one only when the sequence number names one carried player, as before; Stats::namedRefusalsReceived, sendRefusalsNamed, sendRefusalsNotCarried and ownSendsRefused. The fixture is CrowdyJS's, byte for byte (tools/parity/fixtures/fleet-v0.52-frames.json, fleet_v052_test)",
+    ),
+  },
+  'fleet-player-notices': {
+    path: 'src/fleet/session.ts',
+    markers: [
+      'playerNotices?: boolean;',
+      'async setPlayerNotices(on: boolean): Promise<void> {',
+      'playerChanged?(change: FleetPlayerChanged): void;',
+      'playerNoticesReceived: number;',
+      'playerNoticesIgnored: number;',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      "FleetConfig::playerNotices (true) and FleetSession::setPlayerNotices / playerNotices() ask for FLEET_PLAYER_NOTICES (capability bit 32); FLEET_PLAYER_CHANGED (61; wire::parseFleetPlayerChanged, 10 bytes, or 42 with its own HMAC) is delivered to FleetHandlers::playerChanged as FleetPlayerChanged (playerGameTokenId, userId, what.groups / contacts / comm / appState and what.raw) only when it verified and names a player the table holds; Stats::playerNoticesReceived and playerNoticesIgnored. FleetPlayerChanged::What converts to domains::FleetPlayerReadSelection, so fleetSessions().readPlayer(appId, token, change.what) reads what changed",
+    ),
+  },
+  'fleet-send-record-bound': {
+    path: 'src/fleet/session.ts',
+    markers: ['const OWN_SEND_RECORDS = 4;', 'private get sendRecordsPerSequence(): number {', 'sendRecordsDropped: number;'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'FleetSession keeps, for each of the 256 sequence numbers, at most ceil(players x 2,500 / 256) + 4 records of what it sent in the last 5 seconds (players is FleetConfig::maxPlayers, 1,024 at most), drops the oldest past that and counts it in Stats::sendRecordsDropped: the same bound and the same numbers, so a three-byte refusal is matched by sequence number exactly as CrowdyJS matches it',
+    ),
+  },
+  'exec-start-failed': {
+    path: 'src/domains/exec.ts',
+    markers: [
+      'readonly startFailed: boolean;',
+      "this.startFailed = status === 'Unavailable' && message.startsWith(`${EXEC_START_FAILED}: `);",
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kExecStartFailedCode and ExecReply::startFailed() (kit::KitReply::startFailed() too) where CrowdyJS has it on CrowdyExecError: true only for an Unavailable reply whose message starts `START_FAILED: `. ExecConnection never sends a replied call again, and the kit runtime, which does re-send on Unavailable with an action id, does not for this one (kit_runtime_test)',
+    ),
+  },
+  'kit-runtime-start-failed': {
+    path: 'src/kit/runtime.ts',
+    markers: ['            !err.startFailed &&'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'kit::KitRuntime tells the caller at once of a hub whose own start failed and never re-sends that call, action id or not (src/kit/runtime.cpp)',
+    ),
+  },
+  'stored-edits-complete-through': {
+    path: 'src/domains/voxels.ts',
+    markers: [
+      'private completeThroughServed = true;',
+      "if (!refusedOnlyForUnknownField(error, 'VoxelUpdatesByDistanceResponse', 'completeThrough')) {",
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'VoxelsAPI::listByDistance, listInRegionCells and listInRegionCellsTimed (and their async twins) ask with `completeThrough`; on the one refusal that says the API has no such field (graphql::refusedOnlyForUnknownField: every error GRAPHQL_VALIDATION_FAILED with graphql\'s own sentence, on HTTP 400 or 200) they ask once more with the generated document, the same operation and input, and remember it for the client\'s lifetime (VoxelsAPI::completeThroughServed()); any other refusal is the caller\'s, sent once, nothing remembered. An absent member reads as null here (graphql::Json), and VoxelsAPI::completeThroughOf(page) is the typed reader. session::ChunkStore still reads with the generated document, without the field',
+    ),
+  },
+  'schema-floor-reader': {
+    path: 'src/schema-floor.ts',
+    markers: ['export function refusedOnlyForUnknownField(error: unknown, type: string, field: string): boolean {'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::refusedOnlyForUnknownField(outcome, type, field) in crowdy/graphql/schema_floor.hpp: the same rule on a GraphQLOutcome. CrowdyJS rewrites the document to drop the field (withoutField); this SDK holds both documents, the header-written one and the generated one, and a test holds them to differ by that field alone',
+    ),
+  },
+  'request-bearer-option': {
+    path: 'src/client.ts',
+    markers: ['  bearer?: string;', 'const token = options.bearer ?? this.session.getToken();'],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::RequestOptions::bearer sends one request with another Bearer token than the client\'s own, which is neither read nor changed; a WRONG_DATACENTER retry keeps it. An empty string means the client\'s own (CrowdyJS: undefined)',
+    ),
+  },
+  'fleet-player-changes-and-read': {
+    path: 'src/domains/fleetSessions.ts',
+    markers: ['export const PLAYER_CHANGES_MAX_USER_IDS = 1_000;', '  async readPlayer('],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kPlayerChangesMaxUserIds (1,000), FleetSessionsAPI::playerChanges(appId, userIds, since) answering a typed PlayerChanges and refusing more ids before any request with the count and no id (INVALID_ARGUMENT; Errc::InvalidArgument async), and FleetSessionsAPI::readPlayer(appId, playerToken, FleetPlayerReadSelection) answering a FleetPlayerRead from ONE request sent with the player\'s token (operations/fleetSessions/FleetPlayerRead.graphql, the same query with its fragments written inline). This SDK takes the arguments in order where CrowdyJS takes an object, and names the answer\'s members teams, channels, contactList, blocks, commSettings and state',
+    ),
+  },
+  'no-redirect-followed': {
+    path: 'src/no-redirect.ts',
+    markers: [
+      "export const NO_REDIRECT = { redirect: 'manual' } as const;",
+      'export function answeredWithRedirect(response: { status: number; type?: string }): boolean {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'no transport follows a redirect: the libcurl HTTP transport and the libcurl WebSocket transport set CURLOPT_FOLLOWLOCATION 0, IHttpTransport and IWebSocketTransport say a supplied transport must hand the 3xx back, and GraphQLClient reads a 3xx from any transport as a failure of kind Http whose body and message are graphql::kRedirectNotFollowed (CrowdyJS REDIRECT_NOT_FOLLOWED, the same words), without reading what the redirect carried. A browser\'s opaque redirect has no counterpart here',
     ),
   },
   'fleet-refresh-input': {
@@ -1992,6 +2203,57 @@ const CROSS_CUTTING_BEHAVIORS = {
       'domains::FleetSessionListing, what fleetSessions().list answers for each open session; close() says an organization admin\'s session may end any of the organization\'s sessions (0.96.0, Application API v2.95.0)',
     ),
   },
+  // CrowdyJS 18.43.0 / CrowdyCPP 0.97.0 and 0.97.1: the player pass (cks-minecraft-mod MC-35;
+  // Application API v2.96.0, ck-exec 0.27.0). What of it sits outside the class scan.
+  'exec-pass-refusals': {
+    path: 'src/domains/exec.ts',
+    markers: [
+      "export const EXEC_PASS_REQUIRED = 'PASS_REQUIRED';",
+      "export const EXEC_PASS_INVALID = 'PASS_INVALID';",
+      'export const EXEC_PASS_MAX_BYTES = 2_048;',
+      'readonly passRequired: boolean;',
+      'readonly passInvalid: boolean;',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'domains::kExecPassRequiredCode, kExecPassInvalidCode and kExecPlayerPassMaxBytes (2,048), and ExecReply::passRequired() / passInvalid() where CrowdyJS has them on CrowdyExecError: a Denied reply whose message starts with the code and a colon (0.97.0)',
+    ),
+  },
+  'exec-vouch-frame-and-result': {
+    path: 'src/domains/exec.ts',
+    markers: [
+      "      kind: 'vouch';",
+      'export type ExecVouchResult = { ok: true } | { ok: false; error: CrowdyExecError };',
+      '   * - **The SDK never vouches by itself. You call this.** A host before ck-exec 0.27.0 ends',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'exec_wire::ClientFrame::Kind::Vouch (client frame 0x06, held to ck-exec\'s client-frames.json), and ExecConnection::vouch reports the gateway\'s ExecReply to its callback where CrowdyJS resolves an ExecVouchResult; explicit in both, never sent by the SDK itself. Here a vouch caught by a lost connection is not sent again, and a pass that is empty or longer than the bound answers Denied PASS_INVALID with nothing sent, where CrowdyJS throws a TypeError or a RangeError (0.97.0)',
+    ),
+  },
+  'player-pass-in-token-answers': {
+    path: 'src/domains/portal.ts',
+    markers: [
+      "  'token gameTokenId userId appId expiresAt applicationApiUrl applicationApiWsUrl gameApiUrl: applicationApiUrl gameApiWsUrl: applicationApiWsUrl discoveryUrl launchUrl playerPass runtimeGate { status reason }';",
+      '  playerPass?: string | null;',
+      'export interface PlayerPass {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'AppTokenResponse::playerPass (a NullableString) is selected by every call that answers an app token since 0.97.1, between launchUrl and runtimeGate as CrowdyJS\'s APP_TOKEN_FIELDS has it (tests/parity/app-token-fields.test.mjs holds the eight selections of portal.hpp to it, and operations/portal/Minecraft.graphql carries the ninth), so those calls need Application API v2.96.0; domains::PlayerPass { pass, expiresAt } is what portal().playerPass() answers (0.97.0)',
+    ),
+  },
+  'app-token-required-reader': {
+    path: 'src/errors.ts',
+    markers: [
+      "export const APP_TOKEN_REQUIRED_CODE = 'APP_TOKEN_REQUIRED';",
+      'export function appTokenRequiredOf(value: unknown): boolean {',
+    ],
+    classification: classification(
+      CATEGORY.NATIVE,
+      'graphql::kAppTokenRequiredCode and graphql::appTokenRequiredOf in crowdy/graphql/errors.hpp: portal().playerPass() called with a session token (0.97.1)',
+    ),
+  },
 };
 
 const STRICT_NATIVE_SURFACE_GAPS = [];
@@ -2013,6 +2275,15 @@ const NATIVE_FIRST_SURFACES = {
   // the re-pin: src/estate.ts and src/unreachable-addresses.ts are in
   // CROSS_CUTTING_EXPORT_MODULES, and the `request-path-*`, `refresh-*` and `got-no-answer`
   // entries of CROSS_CUTTING_BEHAVIORS hold the rest.
+  //
+  // `exec-vouch`, `player-pass-query` and `exec-call-as-policy` were here for 0.97.0, the day
+  // this SDK carried the player pass before the pinned CrowdyJS did (2026-12-02). CrowdyJS
+  // 18.43.0 carries it, so they went stale at the re-pin, and at 0.97.0's promotion to test,
+  // which re-pins to the tier's CrowdyJS. 0.97.1 removed them: the class scan lists
+  // ExecConnection.vouch, PortalAPI.playerPass and ExecAPI's two policy calls, and the
+  // `player-pass-*` and `exec-pass-*` entries of CROSS_CUTTING_BEHAVIORS hold the rest. A
+  // release that carries a native-first entry stays on dev once the tier's CrowdyJS has the
+  // surface, exactly as one that carries a dated SCHEMA_BASELINE group does.
 };
 
 if (!existsSync(join(crowdyjsPath, 'schema.gql'))) {

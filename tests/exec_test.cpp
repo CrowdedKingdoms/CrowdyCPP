@@ -51,7 +51,7 @@ std::string unhex(std::string_view h) {
 }
 
 // ---- the golden frames (ck-exec crates/ckx-proto/tests/client-frames.json, byte for byte:
-// ck-exec 0.25.0, the file CrowdyJS's test/unit/fixtures/exec-client-frames.json also is) ----
+// ck-exec 0.27.0 since CrowdyCPP 0.97.0, with the vouch frame and its replies) ----
 
 void testGoldenFrames() {
   std::ifstream in(std::string(CROWDY_PARITY_FIXTURE_DIR) + "/exec-client-frames.json");
@@ -67,6 +67,12 @@ void testGoldenFrames() {
     if (kind == "ping") {
       c.kind = exec_wire::ClientFrame::Kind::Ping;
       c.rid = static_cast<std::uint32_t>(f["nonce"].asInt64());
+    } else if (kind == "vouch") {
+      // vouch (0x06): rid:u32 player:u64 pass:str16, and nothing after the pass.
+      c.kind = exec_wire::ClientFrame::Kind::Vouch;
+      c.rid = static_cast<std::uint32_t>(f["rid"].asInt64());
+      c.player = std::strtoull(f["player"].asString().c_str(), nullptr, 10);
+      c.payload = f["pass"].asString();
     } else {
       const bool call = kind == "call" || kind == "callAs";
       c.kind = kind == "call" ? exec_wire::ClientFrame::Kind::Call
@@ -123,6 +129,77 @@ void testGoldenFrames() {
   });
   CHECK_EQ(callAsCases, 3);
   CHECK(playerZero);
+
+  // vouch (0x06, ck-exec 0.27.0): the fixture must carry it, with a player id past 2^53,
+  // and the three replies a server reads: ok to a vouch, PASS_INVALID to a vouch, and
+  // PASS_REQUIRED to a call-as. An unknown kind above would have encoded as an
+  // unsubscribe and failed its hex, so a new frame in ck-exec's file cannot pass unseen.
+  int vouchCases = 0;
+  bool vouchPast53 = false;
+  fx["client"].forEach([&](graphql::Json e) {
+    if (e["frame"]["kind"].asString() != "vouch") return;
+    ++vouchCases;
+    if (e["frame"]["player"].asString() == "18446744073709551614") vouchPast53 = true;
+    CHECK_EQ(e["hex"].asString().substr(0, 2), std::string("06"));
+  });
+  CHECK_EQ(vouchCases, 2);
+  CHECK(vouchPast53);
+  int passRequired = 0;
+  int passInvalid = 0;
+  int vouchOk = 0;
+  fx["server"].forEach([&](graphql::Json e) {
+    if (e["frame"]["kind"].asString() != "reply") return;
+    Result<exec_wire::ServerFrame> got = exec_wire::decode(unhex(e["hex"].asString()));
+    CHECK(got.ok());
+    const ExecReply r{execStatusFromWire(got->status), got->payload};
+    const std::string name = e["name"].asString();
+    if (name == "reply denied: a call-as that needs a pass") {
+      ++passRequired;
+      CHECK(r.passRequired());
+      CHECK(!r.passInvalid());
+      CHECK(!r.ok());
+      CHECK(r.status == ExecStatus::Denied);
+    } else if (name == "reply denied: a vouch whose pass was not taken") {
+      ++passInvalid;
+      CHECK(r.passInvalid());
+      CHECK(!r.passRequired());
+      CHECK_EQ(r.message(), std::string("PASS_INVALID: the pass has expired"));
+    } else if (name == "reply ok to a vouch, empty payload") {
+      ++vouchOk;
+      CHECK(r.ok());
+      CHECK(r.payload.empty());
+      CHECK(!r.passRequired() && !r.passInvalid());
+    } else {
+      // No other reply of the fixture reads as either.
+      CHECK(!r.passRequired() && !r.passInvalid());
+    }
+  });
+  CHECK_EQ(passRequired, 1);
+  CHECK_EQ(passInvalid, 1);
+  CHECK_EQ(vouchOk, 1);
+
+  // The layout, case by case, beyond ck-exec's file: the longest pass a gateway decodes
+  // (2,048 bytes, length 0x0800 little endian), and one byte more, which is not encoded
+  // because a host ends the session that sends it.
+  {
+    exec_wire::ClientFrame longest{exec_wire::ClientFrame::Kind::Vouch, 3, {}, {}, {},
+                                   std::string(kExecPlayerPassMaxBytes, 'p')};
+    longest.player = 0x0102030405060708ULL;
+    Result<std::string> bytes = exec_wire::encode(longest);
+    CHECK(bytes.ok());
+    CHECK_EQ(bytes.value().size(), 1u + 4u + 8u + 2u + kExecPlayerPassMaxBytes);
+    CHECK_EQ(hex(bytes.value().substr(0, 15)), "06" "03000000" "0807060504030201" "0008");
+    CHECK_EQ(bytes.value().substr(15), std::string(kExecPlayerPassMaxBytes, 'p'));
+    exec_wire::ClientFrame over = longest;
+    over.payload.push_back('p');
+    CHECK(!exec_wire::encode(over).ok());
+    // The names are not part of a vouch: whatever a frame holds there is not sent.
+    exec_wire::ClientFrame named = longest;
+    named.nodeType = "arena";
+    named.key = "k";
+    named.method = "m";
+    CHECK_EQ(exec_wire::encode(named).value(), bytes.value());
+  }
 
   // Cases ck-exec's file does not hold, computed from the frame's layout by a script (Python
   // struct.pack) when this SDK's encoder was written: the largest player id, a player id
@@ -661,6 +738,160 @@ void testServerConnection() {
     CHECK(!fixed->connected());
     fixed->close();
   }
+}
+
+// ---- the player pass on a server connection (0.97.0, ck-exec 0.27.0, cks-minecraft-mod MC-35) ----
+
+void testVouch() {
+  auto transport = std::make_shared<FakeTransport>();
+  auto dispatcher = std::make_shared<graphql::Dispatcher>();
+  ExecConnectOptions opts;
+  opts.callTimeoutMs = 2000;
+  opts.initialReconnectDelayMs = 10;
+  const std::string pass = "aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl";
+
+  std::atomic<int> dials{0};
+  ExecDial dial = [&dials](std::function<void(Result<ExecEndpoint>)> found) {
+    const int n = ++dials;
+    found(ExecEndpoint{"wss://gw.example", "server-token-" + std::to_string(n), "host-" + std::to_string(n)});
+  };
+  auto server = ExecConnection::connectAsServer(transport, dispatcher, dial, opts);
+  CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+  auto c1 = transport->at(0);
+  c1->open();
+  CHECK(until(*dispatcher, [&] { return server->connected(); }));
+
+  // THE SDK NEVER VOUCHES BY ITSELF: connecting, a call and a call-as send no frame 0x06.
+  // A host before ck-exec 0.27.0 ends the session that sends one.
+  server->callRaw("arena", "m1", "state", "", {});
+  server->callAsRaw(42, "player", "p-42", "report", "", {});
+  CHECK(until(*dispatcher, [&] { return c1->frames().size() == 2; }));
+  for (const std::string& frame : c1->frames()) CHECK(static_cast<std::uint8_t>(frame[0]) != 0x06);
+  c1->deliver(reply(1, 0, ""));
+  c1->deliver(reply(2, 0, ""));
+
+  // vouch: client frame 0x06, the bytes of ck-exec's first case but for the request id.
+  std::optional<ExecReply> vouched;
+  server->vouch(42, pass, [&](ExecReply r) { vouched = r; });
+  CHECK(until(*dispatcher, [&] { return c1->frames().size() == 3; }));
+  CHECK_EQ(hex(c1->frames()[2]),
+           "06" "03000000" "2a00000000000000" "1e00"
+           "614756685a4756792e593278686157317a2e63326c6e626d463064584a6c");
+  c1->deliver(reply(3, 0, ""));
+  CHECK(until(*dispatcher, [&] { return vouched.has_value(); }));
+  CHECK(vouched->ok());
+  CHECK(!vouched->passInvalid() && !vouched->passRequired());
+
+  // A refusal the caller can read: the gateway did not take the pass.
+  std::optional<ExecReply> expired;
+  server->vouch(42, pass, [&](ExecReply r) { expired = r; });
+  CHECK(until(*dispatcher, [&] { return c1->frames().size() == 4; }));
+  c1->deliver(reply(4, 6, "PASS_INVALID: the pass has expired"));
+  CHECK(until(*dispatcher, [&] { return expired.has_value(); }));
+  CHECK(expired->status == ExecStatus::Denied);
+  CHECK(expired->passInvalid());
+  CHECK(!expired->passRequired());
+  CHECK_EQ(expired->message(), std::string("PASS_INVALID: the pass has expired"));
+
+  // A call-as an app refuses for want of a pass: no handler ran, and the reply says which.
+  std::optional<ExecReply> wanted;
+  server->callAs(43, "player", "p-43", "report", graphql::JVal::object({}), [&](ExecReply r) { wanted = r; });
+  CHECK(until(*dispatcher, [&] { return c1->frames().size() == 5; }));
+  c1->deliver(reply(5, 6, "PASS_REQUIRED: this app takes a call for a player only with the player's pass"));
+  CHECK(until(*dispatcher, [&] { return wanted.has_value(); }));
+  CHECK(wanted->passRequired());
+  CHECK(!wanted->passInvalid());
+  CHECK(!wanted->retryable());
+
+  // A vouch counts toward the connection's call limit, and says when to come back.
+  std::optional<ExecReply> limited;
+  server->vouch(44, pass, [&](ExecReply r) { limited = r; });
+  CHECK(until(*dispatcher, [&] { return c1->frames().size() == 6; }));
+  c1->deliver(reply(6, 2, "rate limited: retry in 800 ms"));
+  CHECK(until(*dispatcher, [&] { return limited.has_value(); }));
+  CHECK(limited->rateLimited());
+  CHECK_EQ(limited->retryAfterMs().value_or(0), 800L);
+
+  // A pass that is empty or too long is not sent: a host ends the session of a vouch it
+  // cannot decode. The caller reads the same thing as for a pass the gateway refused.
+  std::optional<ExecReply> none;
+  server->vouch(42, "", [&](ExecReply r) { none = r; });
+  CHECK(until(*dispatcher, [&] { return none.has_value(); }));
+  CHECK(none->passInvalid());
+  std::optional<ExecReply> tooLong;
+  server->vouch(42, std::string(kExecPlayerPassMaxBytes + 1, 'p'), [&](ExecReply r) { tooLong = r; });
+  CHECK(until(*dispatcher, [&] { return tooLong.has_value(); }));
+  CHECK(tooLong->passInvalid());
+  CHECK(tooLong->message().find("2048") != std::string::npos);
+  CHECK_EQ(c1->frames().size(), 6u);
+
+  // A vouch caught by a lost connection is NOT sent again, unlike a call beside it. This is
+  // what a host before ck-exec 0.27.0 looks like: it ends the session over the frame, and
+  // a second send would end the next session too.
+  std::optional<ExecReply> lost;
+  std::optional<ExecReply> carried;
+  server->vouch(45, pass, [&](ExecReply r) { lost = r; });
+  server->callAsRaw(45, "player", "p-45", "report", "", [&](ExecReply r) { carried = r; });
+  CHECK(until(*dispatcher, [&] { return c1->frames().size() == 8; }));
+  c1->drop();
+  CHECK(until(*dispatcher, [&] { return lost.has_value(); }));
+  CHECK(lost->status == ExecStatus::Unavailable);
+  CHECK(!lost->passInvalid());
+  CHECK(until(*dispatcher, [&] { return transport->count() == 2; }));
+  auto c2 = transport->at(1);
+  c2->open();
+  // The call-as went again once, as before; the new connection was shown no pass.
+  CHECK(until(*dispatcher, [&] { return c2->frames().size() == 1; }));
+  CHECK_EQ(static_cast<int>(static_cast<std::uint8_t>(c2->frames()[0][0])), 0x05);
+  c2->deliver(reply(8, 0, ""));
+  CHECK(until(*dispatcher, [&] { return carried.has_value(); }));
+  const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  while (std::chrono::steady_clock::now() < settle) {
+    dispatcher->drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  for (const std::string& frame : c2->frames()) CHECK(static_cast<std::uint8_t>(frame[0]) != 0x06);
+  // The game server vouches again after the reconnect, and that one is sent.
+  std::optional<ExecReply> again;
+  server->vouch(45, pass, [&](ExecReply r) { again = r; });
+  CHECK(until(*dispatcher, [&] { return c2->frames().size() == 2; }));
+  CHECK_EQ(static_cast<int>(static_cast<std::uint8_t>(c2->frames()[1][0])), 0x06);
+  const std::string second = c2->frames()[1];
+  std::uint32_t rid = 0;
+  for (int i = 0; i < 4; ++i) rid |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(second[1 + i])) << (8 * i);
+  c2->deliver(reply(rid, 0, ""));
+  CHECK(until(*dispatcher, [&] { return again.has_value(); }));
+  CHECK(again->ok());
+  server->close();
+
+  // On a player's connection a vouch is refused here: nothing is sent.
+  auto player = ExecConnection::open(transport, dispatcher, ExecEndpoint{"wss://gw.example", "player-token", "host-p"},
+                                     opts);
+  CHECK(until(*dispatcher, [&] { return transport->count() == 3; }));
+  auto c3 = transport->at(2);
+  c3->open();
+  CHECK(until(*dispatcher, [&] { return player->connected(); }));
+  std::optional<ExecReply> refused;
+  player->vouch(42, pass, [&](ExecReply r) { refused = r; });
+  CHECK(until(*dispatcher, [&] { return refused.has_value(); }));
+  CHECK(refused->status == ExecStatus::Denied);
+  CHECK(refused->message().find("server connection") != std::string::npos);
+  CHECK(!refused->passInvalid());
+  CHECK(c3->frames().empty());
+  player->close();
+
+  // The reply helpers read the code before the colon, on a Denied reply, and nothing else.
+  CHECK((ExecReply{ExecStatus::Denied, "PASS_REQUIRED: another sentence"}).passRequired());
+  CHECK((ExecReply{ExecStatus::Denied, "PASS_REQUIRED:"}).passRequired());
+  CHECK(!(ExecReply{ExecStatus::Denied, "PASS_REQUIRED"}).passRequired());
+  CHECK(!(ExecReply{ExecStatus::Denied, "PASS_REQUIREDX: x"}).passRequired());
+  CHECK(!(ExecReply{ExecStatus::Denied, "a PASS_REQUIRED: x"}).passRequired());
+  CHECK(!(ExecReply{ExecStatus::AppError, "PASS_REQUIRED: a hub's own message"}).passRequired());
+  CHECK(!(ExecReply{ExecStatus::Ok, "PASS_INVALID: x"}).passInvalid());
+  CHECK(!(ExecReply{ExecStatus::Denied, "built for an earlier ABI"}).passInvalid());
+  CHECK_EQ(kExecPassRequiredCode, std::string_view("PASS_REQUIRED"));
+  CHECK_EQ(kExecPassInvalidCode, std::string_view("PASS_INVALID"));
+  CHECK_EQ(kExecPlayerPassMaxBytes, std::size_t{2048});
 }
 
 void testCallTimesOut() {
@@ -2064,6 +2295,183 @@ void testRefusedUpgrade() {
   conn->close();
 }
 
+// 0.98.0: what a game logs of a hub connection never shows its connect token. The URL the
+// transport is handed ends in the token, and a transport's error, a gateway's refusal or a
+// close reason may quote it back.
+void testNothingPrintedShowsTheConnectToken() {
+  ExecConnectOptions opts;
+  opts.callTimeoutMs = 2000;
+  const std::string token = "tok/secret+value=";
+  const std::string inUrl = "tok%2Fsecret%2Bvalue%3D";
+  const auto shows = [&](const std::string& text) {
+    return text.find(token) != std::string::npos || text.find(inUrl) != std::string::npos ||
+           text.find("secret") != std::string::npos;
+  };
+
+  // A transport's error that quotes the URL it was given, raw and as it was sent.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    // The URL does carry the token: that is what there is to keep out of text.
+    CHECK(transport->at(0)->url.find(inUrl) != std::string::npos);
+    WebSocketEvent failed;
+    failed.kind = WebSocketEventKind::Error;
+    failed.error.message = "could not connect to " + transport->at(0)->url + " (token " + token + ")";
+    transport->at(0)->emit(failed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK(!shows(r->message()));
+    CHECK(r->message().find("[connect token]") != std::string::npos);
+    CHECK(r->message().find("could not connect to ws://127.0.0.1:7721/v1/connect?token=") != std::string::npos);
+    CHECK(conn->lastFailure().has_value());
+    CHECK(!shows(conn->lastFailure()->message()));
+    // The one line for a log: the host and the state, and no token.
+    const std::string line = conn->describe();
+    CHECK(!shows(line));
+    CHECK(line.find("host=h1") != std::string::npos);
+    CHECK(line.find("server=false") != std::string::npos);
+    CHECK(line.find("open=false") != std::string::npos);
+    CHECK(line.find("subscriptions=0") != std::string::npos);
+    CHECK(line.find("127.0.0.1") == std::string::npos);  // nor the gateway URL
+    conn->close();
+    CHECK(conn->describe().find("closed=true") != std::string::npos);
+  }
+
+  // A gateway's refusal and a close reason that quote it.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    transport->at(0)->emit(refusedUpgrade(401, "token " + token + " expired"));
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK(!shows(r->message()));
+    CHECK_EQ(r->message(), std::string("the gateway refused the connection (HTTP 401: token [connect token] expired)"));
+    conn->close();
+  }
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    transport->at(0)->open();
+    CHECK(until(*dispatcher, [&] { return conn->connected(); }));
+    CHECK(conn->describe().find("open=true") != std::string::npos);
+    std::optional<std::string> ended;
+    conn->onAccessEnded([&](std::string reason) { ended = std::move(reason); });
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return last(transport->at(0), 0x01).has_value(); }));
+    WebSocketEvent closed;
+    closed.kind = WebSocketEventKind::Close;
+    closed.close.code = kExecCloseAccessEnded;
+    closed.close.reason = "access ended for " + inUrl;
+    transport->at(0)->emit(closed);
+    CHECK(until(*dispatcher, [&] { return r.has_value() && ended.has_value(); }));
+    CHECK(!shows(r->message()));
+    CHECK(conn->lastFailure().has_value() && !shows(conn->lastFailure()->message()));
+    // The listener is where an application logs why a session ended: it is told the same
+    // text, and never the token (the security review of 0.98.0, low).
+    CHECK(!shows(*ended));
+    CHECK_EQ(*ended, std::string("access ended for [connect token]"));
+  }
+
+  // A gateway that gives no reason: the listener is told an empty one, as before.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    transport->at(0)->open();
+    CHECK(until(*dispatcher, [&] { return conn->connected(); }));
+    std::optional<std::string> ended;
+    conn->onAccessEnded([&](std::string reason) { ended = std::move(reason); });
+    WebSocketEvent closed;
+    closed.kind = WebSocketEventKind::Close;
+    closed.close.code = kExecCloseAccessEnded;
+    transport->at(0)->emit(closed);
+    CHECK(until(*dispatcher, [&] { return ended.has_value(); }));
+    CHECK(ended->empty());
+    CHECK_EQ(conn->lastFailure()->message(), std::string("the host ended the session: access ended"));
+  }
+
+  // Every form a URL can carry the token in: this SDK's upper-case percent-encoding, a
+  // proxy's lower-case one, a mix of the two, a byte encoded that this SDK left alone, and
+  // the whole token encoded. Each reaches the listener, the reply and lastFailure() scrubbed.
+  {
+    const std::vector<std::string> forms = {
+        token,                                                    // tok/secret+value=
+        "tok%2Fsecret%2Bvalue%3D",                                // as this SDK sends it
+        "tok%2fsecret%2bvalue%3d",                                // lower-case digits
+        "tok%2fsecret%2Bvalue%3d",                                // mixed
+        "tok/secret%2bvalue=",                                    // partly encoded
+        "%74ok%2Fs%65cret%2Bvalu%65%3D",                          // an unreserved byte encoded
+        "%74%6f%6b%2f%73%65%63%72%65%74%2b%76%61%6c%75%65%3d",    // every byte, lower case
+        "%74%6F%6B%2F%73%65%63%72%65%74%2B%76%61%6C%75%65%3D",    // every byte, upper case
+    };
+    for (const std::string& form : forms) {
+      auto transport = std::make_shared<FakeTransport>();
+      auto dispatcher = std::make_shared<graphql::Dispatcher>();
+      auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+      CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+      transport->at(0)->open();
+      CHECK(until(*dispatcher, [&] { return conn->connected(); }));
+      std::optional<std::string> ended;
+      conn->onAccessEnded([&](std::string reason) { ended = std::move(reason); });
+      std::optional<ExecReply> r;
+      conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+      CHECK(until(*dispatcher, [&] { return last(transport->at(0), 0x01).has_value(); }));
+      WebSocketEvent closed;
+      closed.kind = WebSocketEventKind::Close;
+      closed.close.code = kExecCloseAccessEnded;
+      closed.close.reason = "closed ?token=" + form + "&x=1 twice " + form;
+      transport->at(0)->emit(closed);
+      CHECK(until(*dispatcher, [&] { return r.has_value() && ended.has_value(); }));
+      const std::string expected = "closed ?token=[connect token]&x=1 twice [connect token]";
+      CHECK_EQ(*ended, expected);
+      CHECK_EQ(r->message(), expected);
+      CHECK_EQ(conn->lastFailure()->message(), expected);
+    }
+    // What is not the token stays: a shorter prefix, a percent sign that encodes another
+    // byte, and a percent sign with no digits after it at the end of the text.
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", token, "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    WebSocketEvent failed;
+    failed.kind = WebSocketEventKind::Error;
+    failed.error.message = "tok/secre tok%2Gsecret%2Bvalue%3D tok%2Fsecret%2Bvalue%3E 100% tok%2";
+    transport->at(0)->emit(failed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK_EQ(r->message(), std::string("tok/secre tok%2Gsecret%2Bvalue%3D tok%2Fsecret%2Bvalue%3E 100% tok%2"));
+    conn->close();
+  }
+
+  // A token that is part of the placeholder itself does not loop.
+  {
+    auto transport = std::make_shared<FakeTransport>();
+    auto dispatcher = std::make_shared<graphql::Dispatcher>();
+    auto conn = ExecConnection::open(transport, dispatcher, ExecEndpoint{"ws://127.0.0.1:7721", "t", "h1"}, opts);
+    std::optional<ExecReply> r;
+    conn->callRaw("arena", "m1", "state", "", [&](ExecReply x) { r = x; });
+    CHECK(until(*dispatcher, [&] { return transport->count() == 1; }));
+    WebSocketEvent failed;
+    failed.kind = WebSocketEventKind::Error;
+    failed.error.message = "tt";
+    transport->at(0)->emit(failed);
+    CHECK(until(*dispatcher, [&] { return r.has_value(); }));
+    CHECK_EQ(r->message(), std::string("[connect token][connect token]"));
+    conn->close();
+  }
+}
+
 // ck-exec 0.16 closes a session with 4403 when the player's access ends: final, unlike any other close.
 void testAccessEnded() {
   CHECK_EQ(kExecCloseAccessEnded, 4403);
@@ -2177,9 +2585,11 @@ int main() {
   testStatusesAndDigests();
   testConnection();
   testServerConnection();
+  testVouch();
   testCallTimesOut();
   testGatewayRefusal();
   testRefusedUpgrade();
+  testNothingPrintedShowsTheConnectToken();
   testAccessEnded();
   testRemoveListener();
   testOperations();

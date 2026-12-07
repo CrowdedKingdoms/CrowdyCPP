@@ -1,9 +1,9 @@
 // Counting and removing an app's recorded voxel edits (0.96.0, CrowdyJS 18.42.0, Application
 // API v2.95.0): voxels().count, remove (CrowdyJS `delete`) and removeUntilComplete.
 //
-// The two documents are written in the header until the published schema this SDK generates
-// from carries `voxelUpdateCount` and `deleteVoxelUpdates`; they are CrowdyJS 18.42.0's, as
-// written. A removal is a dry run unless the input says `dryRun: false`.
+// 0.96.0 wrote the two documents in the header while the published schema did not carry
+// `voxelUpdateCount` and `deleteVoxelUpdates`; since 0.96.1 they are generated from
+// operations/voxels/. A removal is a dry run unless the input says `dryRun: false`.
 #include <cstddef>
 #include <memory>
 #include <string>

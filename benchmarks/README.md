@@ -11,6 +11,28 @@ taskset -c 2 ./build/benchmarks/bench_receive    # a player's connection receivi
 `bench_e2e_latency` measures echo round-trip against a deployment and needs the
 `CROWDY_E2E_*` variables; it is not part of the offline set.
 
+## bench_receive (0.98.1)
+
+0.98.0 received slower than 0.97.1, and 0.98.1 does not. The fastest of 300 rounds, `pump` in ns a
+notification, on the CKS builder (GCC 13.3, Release, the transport and the tests switched off, pinned
+with `taskset -c 2`, the trees run in turn, load average 0.5 to 3):
+
+| Tree | Plain bundles | Signed bundles |
+| --- | --- | --- |
+| 0.97.1 | 424 to 434 | 223 to 228 |
+| 0.98.0 | 454 to 465 | 245 to 254 |
+| 0.98.1 | 426 to 434 | 229 to 231 |
+
+`poll` is the same in all three. The step is at 0.98.0's first commit and at one line of
+`Connection::handleDatagram`: in the branch that reads a `GENERIC_ERROR_MESSAGE`,
+`fleet_ ? !wire::parseFleetRefusal(message).ok() : !wire::parseGenericError(message).ok()`. An actor
+update never takes that branch. With the test written there, the compiler's code for the per-message
+path cost about 30 ns more for every message; written another way inline (a length test) it cost the
+same. In a function that is not inlined (`refusalWellFormed`) it costs nothing. So: **what a rare
+frame needs goes out of line on this path, and `bench_receive` is run against the release before on
+every change to `handleDatagram`.** The number is this compiler's: measure with the toolchain a
+release is built with.
+
 ## bench_receive (0.95.0)
 
 What it costs a player's `Connection` to receive: a manual-pump connection drains loopback

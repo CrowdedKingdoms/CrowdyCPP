@@ -18,6 +18,7 @@ mutation SignInWithMinecraft($input: SignInWithMinecraftInput!) {
     gameApiWsUrl: applicationApiWsUrl
     discoveryUrl
     launchUrl
+    playerPass
     runtimeGate {
       status
       reason

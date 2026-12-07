@@ -106,6 +106,15 @@ const PLATFORM_ONLY = [
   // orgComputeCeiling is an organization's read (view_compute_diagnostics) and is not here.
   'setOrgProjectProfileReview',
   'setOrgComputeCeiling',
+  // operator: the sign-in line's switch and state, and the seat seller's webhook
+  // (Application API v2.98.0 to v2.100.0)
+  'setSignInQueue',
+  'signInQueueState',
+  'tebexSeatsStatus',
+  'tebexWebhookEvents',
+  'setTebexSeats',
+  'setTebexSeatPackage',
+  'reprocessTebexEvent',
 ];
 
 const PLATFORM_DESCRIPTION =

@@ -98,7 +98,15 @@ int main() {
 
   // 0.98.0, reached through the umbrella only: the version, the checked policy reader, the
   // fleet session's two requests, the player read's selection and the refusal reader.
-  if (crowdy::kVersion != std::string_view(CROWDYCPP_VERSION) || crowdy::kVersionMinor != 98) return 1;
+  if (crowdy::kVersion != std::string_view(CROWDYCPP_VERSION) || crowdy::kVersionMinor != 99) return 1;
+  // 0.99.0, through the umbrella: the sign-in line's reader, its bound and its polled helper.
+  if (!crowdy::graphql::isQueueTicket("x") || crowdy::graphql::signInQueueOf({})) return 1;
+  if (crowdy::domains::kSignInQueueMaxTickets != 1000 || crowdy::domains::kSignInLineMinWaitMs != 200) return 1;
+  crowdy::domains::SignInLine line(
+      [](const crowdy::domains::SignInLineTry&, crowdy::domains::SignInLine::Done done) { done({}, {}); },
+      [](crowdy::graphql::GraphQLOutcome, crowdy::domains::AppTokenResponse) {});
+  line.start();
+  if (!line.finished()) return 1;
   if (crowdy::domains::ExecCallAsPolicy::of(crowdy::graphql::Json::parse(R"({"appId":"7"})"))) return 1;
   crowdy::replication::FleetConfig fleetConfig;
   if (!fleetConfig.namedRefusals || !fleetConfig.playerNotices) return 1;

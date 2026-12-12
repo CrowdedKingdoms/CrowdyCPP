@@ -31,6 +31,8 @@ implements the
 and [HMAC scheme](https://docs.crowdedkingdoms.com/replication-api/hmac)
 natively.
 
+**v0.99.0: the sign-in line.** When more players sign in than the platform can take at that moment, a managed player's sign-in is refused `PLATFORM_BUSY` with a place in a line, an estimated wait, and a ticket (Application API v2.99.0). `graphql::signInQueueOf(errors)` reads that refusal; `portal().exchangeManagedPlayerAssertion` and `signInWithMinecraft` take the ticket as `queueTicket`; `portal().signInQueue(tickets)` reads up to 1,000 places in one call; and `domains::SignInLine` (polled, for an engine) and `domains::waitInSignInLine` (blocking) try, tell you the place, wait what the platform asked, and try again. No existing call changes, and a sign-in that is given no ticket sends what 0.98.1 sent. See [the sign-in line](#the-sign-in-line). Mirrors CrowdyJS 18.45.0.
+
 **v0.98.1: 0.98.0 for test and production, and receiving is as fast as in 0.97.1 again.** No call is added or changed, and a program written for 0.98.0 builds and runs as it is. The nine GraphQL documents 0.98.0 wrote in its headers are generated from the published schema, which now carries them: eight are byte for byte what 0.98.0 sent, and `ExecInstances` differs in white space. 0.98.0 received 7% slower than 0.97.1 on every connection (9% with signed bundles), from one line on the receive path; 0.98.1 is back at 0.97.1's speed (`benchmarks/README.md`). The pin is CrowdyJS 18.44.1. 0.98.0 stayed on dev: this is the release to take from `test` and `prod` tags. It needs what 0.98.0 needs: Application API v2.97.0 for four developer calls, realtime servers v0.52.0 for named refusals and notices, ck-exec 0.28.0 for the held-back fields. All three are on every environment since December 6, 2026.
 
 **v0.98.0: a refusal names its player, a game server is told when a carried player changes, and Application API v2.97.0.** A fleet session asks the realtime server for refusals that name the player they are for and for a notice when something changes for a carried player (realtime servers v0.52.0, on dev since December 3, 2026; an older server ignores both requests). `FleetHandlers::sendRefused` then names the player whatever the session's send rate, and `FleetHandlers::playerChanged` says what changed. `fleetSessions().playerChanges` asks the same of the Application API for many players in one call, and `fleetSessions().readPlayer` reads one player's teams, channels, contacts, blocks, and app state in one request with that player's token. The stored-edits reads answer `completeThrough`, `voxels().count` answers `newestCreatedAt`, `exec().instances` takes a filter and lists the instances the platform holds back, and `ExecReply::startFailed()` reads a hub whose own start failed. Four calls need Application API v2.97.0 from this release on (`voxels().count`, `admin().usage().appGraphqlOperations`, `exec().instances`, `exec().status`); it is on dev, and test and production run v2.96.0. Parity pinned to CrowdyJS 18.44.0. See [What an upgrade to 0.98.0 changes](#what-an-upgrade-to-0980-changes) and [MIGRATION.md](MIGRATION.md).
@@ -1536,6 +1538,125 @@ hub->vouch(playerUserId, refreshed.playerPass.valueOrEmpty(), onVouched);
   `ExecCallAsPolicy::of(answer)`, which makes the same check.
 - A sign-out does not end a pass before its expiry, 30 minutes at most.
 
+## The sign-in line
+
+When more players sign in than the platform can take at that moment, a managed player's
+sign-in is refused `PLATFORM_BUSY` with a place in a line, an estimated wait, and a ticket
+(0.99.0, Application API v2.99.0). The sign-in is let in when its turn comes. Three sign-ins
+stand in the line: `portal().exchangeManagedPlayerAssertion`, `portal().signInWithMinecraft`,
+and the `mintManagedPlayerToken` request your own server sends. Crowded Kingdoms switches
+the line on or off for a whole environment. While it is off no place arrives, and everything
+below still works.
+
+**Read the refusal** with `graphql::signInQueueOf(errors)`, on `CrowdyGraphQLError::errors()`
+or `GraphQLOutcome::errors`. It answers nothing for any other error, and otherwise:
+
+| Field | Meaning |
+| --- | --- |
+| `ticket` | Send it as `queueTicket` with the next try of the same sign-in. A string of 1 to 512 characters; a refusal whose ticket is anything else reads as nothing |
+| `place` | How many sign-ins are ahead |
+| `estimatedWaitMs` | The wait until its turn, estimated when the refusal was made |
+| `line` | Which line holds the sign-in: `TIER` (the platform is admitting sign-ins as fast as it can), `ORGANIZATION` (your organization is at its own sign-ins a minute), `MOJANG` (Minecraft's own sign-in service is slow), or empty when the Application API does not say. Always a short upper-case word or empty |
+| `retryAfterMs` | When to try again; wait `crowdy::retryWaitMs` of it, and at least 200 ms |
+| `newChallenge` | `signInWithMinecraft` only: true when the next try needs a new server id |
+
+**Let the SDK wait.** You give it a function that makes one try of your sign-in. It tries,
+tells you the place, waits the time the platform asked, and tries again with the ticket,
+until the player is in. `domains::SignInLine` is the form for an engine: it starts no thread
+and never sleeps. Call `tick()` every frame, after `client.poll()`:
+
+```cpp
+#include "crowdy/domains/sign_in_line.hpp"
+
+crowdy::domains::SignInLineOptions options;
+options.onPlace = [&](const crowdy::domains::SignInLinePlace& at) {
+  showWait(at.place, at.estimatedWaitMs, at.line);  // place is absent when the platform named none
+};
+options.maxWaitMs = 5 * 60 * 1000;  // default: ten minutes
+
+crowdy::domains::SignInLine line(
+    [&](const crowdy::domains::SignInLineTry& attempt, crowdy::domains::SignInLine::Done done) {
+      client.portal().exchangeManagedPlayerAssertionAsync(appId, assertion, attempt.queueTicket,
+                                                          std::move(done), attempt.options);
+    },
+    [&](crowdy::graphql::GraphQLOutcome out, crowdy::domains::AppTokenResponse token) {
+      if (out.ok()) enterTheWorld(token); else showRefusal(out);
+    },
+    options);
+line.start();
+// every frame:
+client.poll();
+line.tick();
+```
+
+`domains::waitInSignInLine` is the blocking form, for a tool or a server's own thread (it
+needs exceptions):
+
+```cpp
+auto token = crowdy::domains::waitInSignInLine([&](const crowdy::domains::SignInLineTry& attempt) {
+  return client.portal().exchangeManagedPlayerAssertion(appId, assertion, attempt.queueTicket,
+                                                        attempt.options);
+}, options);
+```
+
+- **How long it waits on one answer:** what the platform asked, never less than 200 ms
+  (`kSignInLineMinWaitMs`) and never more than 30 seconds. The platform's longest hints are
+  about 33 seconds, so a try can come back up to 3 seconds before the platform asked. That
+  try is told to wait again and keeps its place.
+- **Pass `attempt.options` on to your sign-in.** They carry a `CancelToken` that ends the
+  request when the wait is cancelled and when `maxWaitMs` has passed.
+- `onPlace` is told no place when the platform is busy and named none (a line that is full,
+  or the line switched off). The helper waits on that answer too.
+- Any other refusal is the answer at once, as it is: `ASSERTION_REJECTED`, `RATE_LIMITED`,
+  the player gate's refusals. Waiting does not help those.
+- When `maxWaitMs` would be passed the last busy refusal is the answer, so `signInQueueOf`
+  still reads the place. A cancel (`SignInLine::cancel()`, or the `CancelToken` in the
+  options) answers `Errc::Cancelled`.
+- A sign-in that is told to wait has not spent its assertion: send the same one again while
+  it lasts. An assertion lives at most 300 seconds, so for a longer wait your function asks
+  your sign-in service for a new one.
+- A Minecraft sign-in asks `minecraftChallenge` for a new server id only when
+  `attempt.newChallenge` is true.
+
+**A game server that holds many waiting players** reads all their places with one call.
+`portal().signInQueue(tickets)` takes up to 1,000 tickets (`kSignInQueueMaxTickets`) and
+answers `{ place, estimatedWaitMs, ready, expired }` for each, in the order asked. It tries
+no sign-in, needs no credential, and costs the platform far less than a sign-in:
+
+```cpp
+// Once a second, for every player your server keeps waiting.
+const std::vector<Waiting> asked = waiting;  // players come and go while the call is away
+std::vector<std::string> tickets;
+for (const auto& player : asked) tickets.push_back(player.queueTicket);  // empty: no ticket yet
+const auto places = client.portal().signInQueue(tickets);
+for (std::size_t i = 0; i < places.size(); ++i) {
+  if (places[i].ready) signIn(asked[i], asked[i].queueTicket);  // its turn has come: try now, with the ticket
+  else if (places[i].expired) signIn(asked[i], {});             // no ticket, or one no longer good: try without it
+  else tell(asked[i], places[i].place, places[i].estimatedWaitMs);
+}
+```
+
+Take each player's first ticket from `signInQueueOf` on the errors your server's own mint
+answered, and replace it with the ticket of each later refusal.
+
+- **A player with no ticket is safe in the list.** An entry that cannot be a ticket (empty,
+  or over 512 characters) is answered `expired` without being sent, and the rest are sent in
+  their order. A string the platform does not know answers `expired` too.
+- **The answer is checked.** A list of another length, or an entry that is not a place, is
+  refused whole with a `CrowdyProtocolError`: no place is given to the wrong player.
+- Reads are counted by network address, in tickets. An address that reads far more than
+  once a second is refused `RATE_LIMITED` with a `retryAfterMs`. Send only tickets the
+  platform handed your own sign-ins.
+
+A try without its ticket keeps its place, so a client that sends none is served in its turn
+as well. The ticket lets the platform skip work, and `signInQueue` needs it.
+
+**An Application API without the line** (one before v2.99.0) has no `queueTicket` field and
+refuses a sign-in that carries one, in a text that repeats the request, the assertion or the
+joined server id included. The SDK drops that refusal, sends the sign-in once more without
+the ticket, and gives you the second answer. Only an environment taken back to an older
+release while clients hold tickets meets this.
+
 ## The session layer: data structures that do the bookkeeping
 
 The replication client moves datagrams; `crowdy::session::WorldSession` turns
@@ -1887,6 +2008,9 @@ ACCESS_NOT_GRANTED), `appPausedOf` (APP_PAUSED, `reason`), `actorExistsOf` (ACTO
 `groupMemberBannedOf` (GROUP_MEMBER_BANNED) read the refusals a player should be told about from
 `CrowdyGraphQLError::errors()` or `GraphQLOutcome::errors`. A paused app still mints: check
 `domains::isAppPaused(token.runtimeGate)` before entering the world.
+A managed player's sign-in that must wait in [the sign-in line](#the-sign-in-line) is a
+PLATFORM_BUSY: `graphql::signInQueueOf(errors)` (0.99.0) reads its place, wait and ticket,
+and `platformBusyOf` still reads its `retryAfterMs`.
 Subscriptions are non-throwing: `onNext` receives
 `GraphQLSubscriptionOutcome`, while `onError` receives a typed terminal
 `GraphQLSubscriptionError`. Destroying its move-only handle suppresses queued

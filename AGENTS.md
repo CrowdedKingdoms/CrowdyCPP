@@ -1630,6 +1630,56 @@ SDL of Application API v2.97.0, and CrowdyJS 18.44.0 (or later) on the destinati
 8. Before promoting to a tier, that tier's Application API must be v2.97.0: four calls
    are refused on an older one. Check `deployed-versions.sh --tier <tier>`.
 
+### 0.99.0 (2026-12-07): the sign-in line
+
+Branch `feat/sign-in-line`. CrowdyJS 18.45.0 is the reference, rule for rule; its security
+review's five findings are carried here from the start.
+
+- **`graphql::signInQueueOf(errors)`** (`include/crowdy/graphql/errors.hpp`) is the one reader
+  of the refusal: a PLATFORM_BUSY whose `extensions.queue` carries a ticket. The fields are
+  parsed in `src/graphql/error_extensions.hpp` into `GraphQLErrorDetail` and kept only when
+  each is what it should be: the ticket when `graphql::isQueueTicket` (1 to 512 characters,
+  kept byte for byte because it is sent back), the line when `isSignInLineName` (a short
+  upper-case word: a game may show it). `line` falls back to `MOJANG` for
+  `extensions.reason` "mojang". `platformBusyOf` is unchanged.
+- **`isQueueTicket` is the one check of what a ticket is.** The reader, the two sign-ins and
+  `signInQueue` ask it. No message holds a ticket: a message names a count, a position and a
+  length.
+- **`queueTicket` is put in a request only for a ticket** (`PortalAPI::exchangeVars`,
+  `minecraftVars(input, withTicket)`), so a sign-in without one sends what 0.98.1 sent.
+  `MinecraftSignInParams::queueTicket` is the struct's LAST member: it is an aggregate, and
+  a member added anywhere else breaks a program that fills it by position.
+- **A sign-in that carried a ticket and is refused because the API has no such field is sent
+  once more without it, and the first outcome is dropped** (`PortalAPI::signInOutcome`,
+  `signInAsync`, `queueTicketFieldRefused`). An Application API before v2.99.0 answers
+  HTTP 400 `BAD_USER_INPUT` with a text that repeats the whole input, the assertion or the
+  joined server id included (run on a local boot of v2.96.1 for CrowdyJS). This SDK reads
+  the errors of a 400's body, so the refusal arrives as kind GraphQL; the Http branch is
+  for a transport that does not hand the body's errors on.
+- **`PortalAPI::signInQueue`** (`kSignInQueueMaxTickets`, 1,000). `SignInQueueAsk` copies the
+  list, sends the entries that can be tickets in their order, answers the others as expired,
+  and checks the answer (as many entries as sent; numbers of 0 or more; booleans), else a
+  protocol failure. The document is `operations/portal/SignInQueue.graphql`. It does not
+  select `line`: the published schema has no such field.
+- **`domains::SignInLine` and `waitInSignInLine`** (`include/crowdy/domains/sign_in_line.hpp`)
+  share one rule, `detail::signInLineWaitOf`: the wait on one answer is
+  `max(200, retryWaitMs(hint))`, and 1,000 to 1,100 ms when a busy answer named none. Only
+  PLATFORM_BUSY is waited on. `SignInLine` is polled (`tick()` after `poll()`), starts no
+  thread, and is the only form in a `CROWDY_NO_EXCEPTIONS` build; each try is handed
+  `RequestOptions` with a `CancelToken` of its own, which `tick()` cancels when the caller
+  cancels and when `maxWaitMs` passes during a try. Its state is a `shared_ptr` the try's
+  completion holds weakly, so a destroyed line drops a late answer.
+- **A bug the test found while it was written:** `signInAsync` moved `vars` into the
+  completion in the same call that used it. The order of a call's arguments is not fixed;
+  make what a request needs before the lambda takes its captures.
+- **A hint under one millisecond reads as no hint** (`retryAfterMs` is parsed as a whole
+  number): the default wait is made. CrowdyJS waits its floor there. Both are over 200 ms.
+- **Not wrapped:** `mintManagedPlayerToken`, as before. A game server reads its own
+  request's outcome with `signInQueueOf` and gives its own mint to `SignInLine`.
+- Tests: `tests/sign_in_line_test.cpp` (25 cases on a scripted transport and a fake clock).
+- **The pin is CrowdyJS 18.45.0 at the head of its pull request until `dev/v18.45.0`
+  exists**; re-pin to the tag before this leaves draft.
+
 ### 0.98.1 (2026-12-06): the published schema caught up, the pin moved, the receive path
 
 Branch `release/0.98.1`. The recipe above, carried out, with three things it did not foresee.

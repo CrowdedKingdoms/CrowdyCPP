@@ -1,5 +1,34 @@
 # CrowdyCPP migration notes
 
+## 0.99.0 The sign-in line
+
+Pinned to CrowdyJS 18.45.0. **Nothing in your code has to change**: 0.99.0 adds calls and changes none, and a
+program written for 0.98.1 builds and runs as it is, against the same Application API.
+
+When more players sign in than the platform can take at that moment, a managed player's sign-in is refused
+`PLATFORM_BUSY` with a place in a line, an estimated wait, and a ticket (Application API v2.99.0). A program
+that does nothing about it still works: it is told `PLATFORM_BUSY`, as before, and a try without a ticket keeps
+its place. What 0.99.0 adds lets a game show the wait:
+
+| New | What it does |
+| --- | --- |
+| `graphql::signInQueueOf(errors)` | Reads a refused sign-in's `ticket`, `place`, `estimatedWaitMs`, `line`, `retryAfterMs` and `newChallenge`; nothing for any other error. `platformBusyOf` is unchanged |
+| `queueTicket` and request options on `portal().exchangeManagedPlayerAssertion` (and its `Async`), and `MinecraftSignInParams::queueTicket` | Sends the ticket with the next try. Sent only for a string of 1 to 512 characters |
+| `portal().signInQueue(tickets)` and `signInQueueAsync` | Up to 1,000 tickets' places in one call, for a server that holds many waiting players |
+| `domains::SignInLine` and `domains::waitInSignInLine` (`crowdy/domains/sign_in_line.hpp`) | Try, report the place (`onPlace`), wait the time the platform asked (200 ms at least, 30 seconds at most), and try again with the ticket. `SignInLine` is polled from your frame and works in a `CROWDY_NO_EXCEPTIONS` build |
+| `GraphQLErrorDetail::queueTicket`, `queuePlace`, `queueEstimatedWaitMs`, `queueLine`, `newChallenge` | The refusal's fields as parsed; read them through `signInQueueOf` |
+
+**Source compatibility.** `MinecraftSignInParams` gains `queueTicket` as its last member, so a program that fills the struct by position builds as before. The new forms of `exchangeManagedPlayerAssertion` and its `Async` are overloads beside the existing ones.
+
+**What needs which Application API.** A sign-in that is given no ticket sends exactly what 0.98.1 sent.
+`signInQueue`, and a sign-in that sends a ticket, need v2.99.0. Against an older API a sign-in that carried a
+ticket is refused at validation; the SDK drops that refusal, which repeats the request, and sends the sign-in
+once more without the ticket.
+
+**The line is switched on or off for a whole environment.** While it is off, no place arrives:
+`signInQueueOf` answers nothing, the helper waits on a busy answer as the platform asks, and `signInQueue`
+answers every ticket `ready`.
+
 ## 0.98.1 The same release for test and production, and the receive path at 0.97.1's speed
 
 Pinned to CrowdyJS 18.44.1. **Nothing in your code changes**: no call, argument, type, or default differs from

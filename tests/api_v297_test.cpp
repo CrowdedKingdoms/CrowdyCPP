@@ -1,4 +1,4 @@
-// What 0.98.0 carries of Application API v2.97.0 and ck-exec 0.28.0 (CrowdyJS 18.44.1):
+// What 0.98.0 carries of Application API v2.97.0 and ck-exec 0.28.0 (CrowdyJS 18.45.0):
 // fleetSessions().playerChanges and readPlayer, RequestOptions::bearer, `completeThrough` on
 // the stored-edits reads with its fallback, `newestCreatedAt`, the usage calls, the
 // `execInstances` filter and fields, `execAppStatus.heldBack`, ExecReply::startFailed, and a

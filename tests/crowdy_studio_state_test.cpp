@@ -103,7 +103,7 @@ void testSharedDiagnosticFixture() {
         "crowdy.studio-diagnostics/1");
   CHECK(fixture["crowdyJs"]["version"].asStringView() == "18.45.0");
   CHECK(fixture["crowdyJs"]["commit"].asStringView() ==
-        "064c05c8d0fa9564f9f708d10952da83b6fb2158");
+        "76f20bfb438b00344904f826b71e340b824488a4");
   fixture["cases"].forEach([&](const graphql::Json& fixtureCase) {
     const auto parsed = parseRustcDiagnostics(
         fixtureCase["output"].asStringView(),

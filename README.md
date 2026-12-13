@@ -1604,7 +1604,9 @@ auto token = crowdy::domains::waitInSignInLine([&](const crowdy::domains::SignIn
   about 33 seconds, so a try can come back up to 3 seconds before the platform asked. That
   try is told to wait again and keeps its place.
 - **Pass `attempt.options` on to your sign-in.** They carry a `CancelToken` that ends the
-  request when the wait is cancelled and when `maxWaitMs` has passed.
+  request when the wait is cancelled (and, in `SignInLine`, when `maxWaitMs` has passed
+  during `tick()`). The blocking `waitInSignInLine` checks `maxWaitMs` between tries and
+  relies on `GraphQLClientConfig::timeoutMs` to bound each individual HTTP request.
 - `onPlace` is told no place when the platform is busy and named none (a line that is full,
   or the line switched off). The helper waits on that answer too.
 - Any other refusal is the answer at once, as it is: `ASSERTION_REJECTED`, `RATE_LIMITED`,

@@ -921,6 +921,187 @@ void testTheLineDrivesARealSignInTheTicketReachesTheRequest() {
   CHECK_EQ(rig.variables(1)["input"]["queueTicket"].asString(), kTicket);
 }
 
+void testCancellingViaOptionsCancelOrAfterEnqueueNeverOverwritesAuthState() {
+  // 1. CancelToken::linked propagates parent -> child without cancelling parent when child cancels.
+  {
+    graphql::CancelToken parent;
+    graphql::CancelToken child = graphql::CancelToken::linked(parent);
+    graphql::CancelToken grandchild = graphql::CancelToken::linked(child);
+    CHECK(!parent.cancelled() && !child.cancelled() && !grandchild.cancelled());
+    grandchild.cancel();
+    CHECK(!parent.cancelled() && !child.cancelled() && grandchild.cancelled());
+    graphql::CancelToken sibling = graphql::CancelToken::linked(parent);
+    parent.cancel();
+    CHECK(parent.cancelled() && child.cancelled() && sibling.cancelled());
+  }
+
+  class HoldingAsyncHttp final : public graphql::IAsyncHttpTransport {
+   public:
+    std::vector<graphql::HttpRequest> requests;
+    std::function<void(graphql::HttpOutcome)> pending;
+    void sendAsync(const graphql::HttpRequest& request,
+                   std::function<void(graphql::HttpOutcome)> cb) override {
+      requests.push_back(request);
+      pending = std::move(cb);
+    }
+    void deliverOk(const std::string& body) {
+      auto cb = std::move(pending);
+      graphql::HttpOutcome out;
+      out.response = {200, body};
+      cb(std::move(out));
+    }
+  };
+
+  auto makeAsyncRig = []() {
+    struct AsyncRig {
+      std::shared_ptr<ScriptedHttp> sync = std::make_shared<ScriptedHttp>();
+      std::shared_ptr<HoldingAsyncHttp> asyncHttp = std::make_shared<HoldingAsyncHttp>();
+      std::shared_ptr<graphql::Dispatcher> dispatcher = std::make_shared<graphql::Dispatcher>();
+      std::shared_ptr<graphql::AuthState> auth = std::make_shared<graphql::AuthState>();
+      std::shared_ptr<graphql::GraphQLClient> gql = std::make_shared<graphql::GraphQLClient>(
+          graphql::GraphQLClientConfig{"http://test/graphql", 1000}, sync, auth);
+      domains::PortalAPI portal{gql, auth, core::unavailableCrypto()};
+      AsyncRig() {
+        gql->setAsyncTransport(asyncHttp);
+        gql->setDispatcher(dispatcher);
+        auth->setToken("existing-session-token");
+      }
+    };
+    return AsyncRig{};
+  };
+
+  // 2. Cancelling options.cancel while exchangeManagedPlayerAssertionAsync is in flight
+  //    immediately cancels the attempt token and draining poll() BEFORE tick() never
+  //    overwrites AuthState.
+  {
+    auto rig = makeAsyncRig();
+    FakeClock clock;
+    Told told;
+    graphql::CancelToken cancel;
+    domains::SignInLineOptions options;
+    options.clock = &clock;
+    options.cancel = cancel;
+    domains::SignInLine line(
+        [&](const domains::SignInLineTry& attempt, domains::SignInLine::Done done) {
+          rig.portal.exchangeManagedPlayerAssertionAsync(
+              "7", "h.p.s", attempt.queueTicket, std::move(done), attempt.options);
+        },
+        told.done(), options);
+    line.start();
+    CHECK_EQ(rig.asyncHttp->requests.size(), std::size_t{1});
+    CHECK(rig.asyncHttp->requests[0].cancel.has_value());
+    CHECK(!rig.asyncHttp->requests[0].cancel->cancelled());
+    cancel.cancel();
+    // Propagated synchronously before tick().
+    CHECK(rig.asyncHttp->requests[0].cancel->cancelled());
+    rig.asyncHttp->deliverOk(tokenReply("exchangeManagedPlayerAssertion", 'z'));
+    // Drain completions BEFORE line.tick().
+    rig.dispatcher->drain();
+    CHECK_EQ(rig.auth->token(), std::string("existing-session-token"));
+    CHECK(line.finished());
+    CHECK(told.outcome.has_value() && told.outcome->status.code == Errc::Cancelled);
+  }
+
+  // 3. Same sequence for signInWithMinecraftAsync.
+  {
+    auto rig = makeAsyncRig();
+    FakeClock clock;
+    Told told;
+    graphql::CancelToken cancel;
+    domains::SignInLineOptions options;
+    options.clock = &clock;
+    options.cancel = cancel;
+    domains::SignInLine line(
+        [&](const domains::SignInLineTry& attempt, domains::SignInLine::Done done) {
+          domains::MinecraftSignInParams params;
+          params.appId = "7";
+          params.username = "alex";
+          params.serverId = kServerId;
+          params.queueTicket = attempt.queueTicket;
+          rig.portal.signInWithMinecraftAsync(params, std::move(done), attempt.options);
+        },
+        told.done(), options);
+    line.start();
+    CHECK_EQ(rig.asyncHttp->requests.size(), std::size_t{1});
+    CHECK(rig.asyncHttp->requests[0].cancel.has_value());
+    cancel.cancel();
+    CHECK(rig.asyncHttp->requests[0].cancel->cancelled());
+    rig.asyncHttp->deliverOk(tokenReply("signInWithMinecraft", 'm'));
+    rig.dispatcher->drain();
+    CHECK_EQ(rig.auth->token(), std::string("existing-session-token"));
+    CHECK(line.finished());
+    CHECK(told.outcome.has_value() && told.outcome->status.code == Errc::Cancelled);
+  }
+
+  // 4. Completion already enqueued onto Dispatcher BEFORE options.cancel.cancel() runs,
+  //    then drained: PortalAPI::signInAsync re-checks cancellation before calling setToken().
+  {
+    auto rig = makeAsyncRig();
+    FakeClock clock;
+    Told told;
+    graphql::CancelToken cancel;
+    domains::SignInLineOptions options;
+    options.clock = &clock;
+    options.cancel = cancel;
+    domains::SignInLine line(
+        [&](const domains::SignInLineTry& attempt, domains::SignInLine::Done done) {
+          rig.portal.exchangeManagedPlayerAssertionAsync(
+              "7", "h.p.s", attempt.queueTicket, std::move(done), attempt.options);
+        },
+        told.done(), options);
+    line.start();
+    // Transport finishes while not yet cancelled -> completion is posted to Dispatcher.
+    rig.asyncHttp->deliverOk(tokenReply("exchangeManagedPlayerAssertion", 'q'));
+    // Caller cancels before Dispatcher::drain() runs.
+    cancel.cancel();
+    rig.dispatcher->drain();
+    CHECK_EQ(rig.auth->token(), std::string("existing-session-token"));
+    CHECK(line.finished());
+    CHECK(told.outcome.has_value() && told.outcome->status.code == Errc::Cancelled);
+  }
+
+  // 5. Same queued-completion race with line.cancel() and with ~SignInLine() destruction.
+  {
+    auto rig = makeAsyncRig();
+    FakeClock clock;
+    Told told;
+    domains::SignInLineOptions options;
+    options.clock = &clock;
+    domains::SignInLine line(
+        [&](const domains::SignInLineTry& attempt, domains::SignInLine::Done done) {
+          rig.portal.exchangeManagedPlayerAssertionAsync(
+              "7", "h.p.s", attempt.queueTicket, std::move(done), attempt.options);
+        },
+        told.done(), options);
+    line.start();
+    rig.asyncHttp->deliverOk(tokenReply("exchangeManagedPlayerAssertion", 'r'));
+    line.cancel();
+    rig.dispatcher->drain();
+    CHECK_EQ(rig.auth->token(), std::string("existing-session-token"));
+    CHECK(told.outcome.has_value() && told.outcome->status.code == Errc::Cancelled);
+  }
+  {
+    auto rig = makeAsyncRig();
+    FakeClock clock;
+    Told told;
+    domains::SignInLineOptions options;
+    options.clock = &clock;
+    {
+      domains::SignInLine line(
+          [&](const domains::SignInLineTry& attempt, domains::SignInLine::Done done) {
+            rig.portal.exchangeManagedPlayerAssertionAsync(
+                "7", "h.p.s", attempt.queueTicket, std::move(done), attempt.options);
+          },
+          told.done(), options);
+      line.start();
+      rig.asyncHttp->deliverOk(tokenReply("exchangeManagedPlayerAssertion", 'd'));
+    }
+    rig.dispatcher->drain();
+    CHECK_EQ(rig.auth->token(), std::string("existing-session-token"));
+    CHECK(!told.outcome.has_value());
+  }
+}
+
 // ----- the blocking form -------------------------------------------------------------------
 
 void testTheBlockingFormWaitsAndThrowsAsTheLineDoes() {
@@ -1048,6 +1229,7 @@ int main() {
   testACancelEndsTheWaitAndATryInFlight();
   testWhenMaxWaitMsPassesDuringATryTheTryIsEndedAndTheLastBusyRefusalIsTold();
   testTheLineDrivesARealSignInTheTicketReachesTheRequest();
+  testCancellingViaOptionsCancelOrAfterEnqueueNeverOverwritesAuthState();
   testTheBlockingFormWaitsAndThrowsAsTheLineDoes();
   std::printf("sign_in_line_test passed\n");
   return 0;

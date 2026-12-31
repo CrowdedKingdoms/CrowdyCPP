@@ -532,6 +532,32 @@ const ROOT_CLASSIFICATIONS = {
     CATEGORY.BROWSER,
     "seat plans (Application API v2.98.0): a game server's or a plan holder's calls; neither SDK wraps them yet, and a caller sends its own document",
   ),
+  // Studio / operator / Tebex management fields added after 0.99.0's published SDL snapshot:
+  // none are wrapped by CrowdyJS or CrowdyCPP.
+  ...classifyNames(
+    'Query',
+    ['apiCallLimit', 'apiUsageMeasure', 'orgApiCallLimit'],
+    CATEGORY.BROWSER,
+    'operator/Studio billing and API-call-limit policy reads; neither SDK wraps them',
+  ),
+  ...classifyNames(
+    'Mutation',
+    ['setApiCallLimit', 'setApiUsageMeasure', 'setOrgApiCallLimit', 'setServerCallBilling'],
+    CATEGORY.BROWSER,
+    'operator-only billing and API-call-limit policy mutations; the SDK wraps nothing for platform roles',
+  ),
+  ...classifyNames(
+    'Query',
+    ['appMemberRoles', 'appModerationActions', 'appPlayerModerationLookup', 'appTebexSeats', 'appTebexWebhookEvents'],
+    CATEGORY.BROWSER,
+    'Studio moderation and Tebex store management reads; neither SDK wraps them',
+  ),
+  ...classifyNames(
+    'Mutation',
+    ['setAppMemberRoles', 'unrevokeAppAccess'],
+    CATEGORY.BROWSER,
+    'Studio app-moderator role and access restoration mutations; neither SDK wraps them',
+  ),
   ...classifyNames(
     'Query',
     ['playerSeats', 'seatPlans'],
@@ -778,6 +804,7 @@ const METHOD_ALIASES = {
   'AppAccessAPI.usersByAppConnection': 'userAccessConnection',
   'OrganizationsAPI.bySlug': 'getBySlug',
   // `delete` is a C++ keyword.
+  'AgentsAPI.delete': 'remove',
   'ManagedPlayersAPI.delete': 'remove',
   'ManagedPlayersAPI.deleteMany': 'removeMany',
   'VoxelsAPI.delete': 'remove',

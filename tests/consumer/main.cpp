@@ -98,7 +98,7 @@ int main() {
 
   // 0.98.0, reached through the umbrella only: the version, the checked policy reader, the
   // fleet session's two requests, the player read's selection and the refusal reader.
-  if (crowdy::kVersion != std::string_view(CROWDYCPP_VERSION) || crowdy::kVersionMinor != 99) return 1;
+  if (crowdy::kVersion != std::string_view(CROWDYCPP_VERSION) || crowdy::kVersionMinor != 100) return 1;
   // 0.99.0, through the umbrella: the sign-in line's reader, its bound and its polled helper.
   if (!crowdy::graphql::isQueueTicket("x") || crowdy::graphql::signInQueueOf({})) return 1;
   if (crowdy::domains::kSignInQueueMaxTickets != 1000 || crowdy::domains::kSignInLineMinWaitMs != 200) return 1;

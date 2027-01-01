@@ -3,5 +3,6 @@ query PlayerProfiles($userIds: [BigInt!]!) {
     userId
     gamertag
     disambiguation
+    isAgent
   }
 }

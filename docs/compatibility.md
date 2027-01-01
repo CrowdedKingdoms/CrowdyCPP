@@ -1,11 +1,13 @@
 # SDK and Game API compatibility
 
-CrowdyCPP 0.100.0 passes the strict portable-parity gate against CrowdyJS
-**18.46.1**. The gate pins CrowdyJS commit
-`d296bc3bd1e23e4759e98261758ac90c6676836b` (`dev/v18.46.1`; `crowdyjsParityTarget` in
+CrowdyCPP 0.101.0 passes the strict portable-parity gate against CrowdyJS
+**18.47.0**. The gate pins CrowdyJS commit
+`869cd3c77857578afb3d838883cce4d19aa0c205` (`dev/v18.47.0`; `crowdyjsParityTarget` in
 `package.json`); see [`parity-matrix.md`](parity-matrix.md) for the generated
 method-by-method evidence. Native equivalents and browser exclusions remain
 intentional, so this does not claim identical transports or browser behavior.
+
+0.101.0 extends `client.agents()` with owner readiness (`readiness`), session-only model provider consent (`setModelProviderConsent`), searchable external-agent app picker (`externalAgentApps`), active billable model discovery (`availableModels`), per-agent controller ACLs (`controllers`, `controlledAgents`, `setAccessMode`, `grantController`, `revokeController`, `myControllerPolicy`), remote command queue and live telemetry (`sendCommand`, `commands`, `pollCommands`, `ackCommand`, `reportHeartbeat`, `liveStatus`), and per-agent spend caps, usage, and audit history (`usage`, `setSpendCap`, `auditEvents`); requires Application API v2.109.0.
 
 0.100.0 adds AI agent authentication, authorization, and visibility (`client.agents()`, `apps().setAgentPolicy(...)`, `admin().managedPlayers().list(..., isAgent)`, and public `isAgent` fields across user/profile/managed-player/safety-report models; requires Application API v2.108.0).
 
@@ -147,7 +149,7 @@ fixtures reproducible, whereas a moving head is the "same-version moving branch"
 the pin exists to prevent. Moving the version is a separate, deliberate act; see
 [`release-checklist.md`](release-checklist.md).
 
-| Surface | CrowdyCPP 0.100.0 | CrowdyJS 18.46.1 | Required public API generation |
+| Surface | CrowdyCPP 0.101.0 | CrowdyJS 18.46.1 | Required public API generation |
 |---|---|---|---|
 | Core Management and Game GraphQL | Supported for players, developers and org-admins; nothing only a super-admin or an operator can call (0.51.0) | The same audience (18.0.1) | Current published Management + Game SDL |
 | Org-managed players | `portal().adoptAppToken` (refuses a `cko_` org token) and `exchangeManagedPlayerAssertion`; `admin().managedPlayers()` (`list`, `get`, `provision`, `update`, `endSessions`, `remove`, `settings`, `signingKeys`, `registerSigningKey`, `revokeSigningKey`, `appModsEnabled`, `setAppMods`); `admin().organizations().revokeToken(id, endSessions)`; `graphql::assertionRejectedOf`, `managedPlayerNotAllowedOf` (0.68.0); `graphql::orgLegalAcceptanceRequiredOf` and the addendum fields on `settings` (0.69.0). No org-token mint and no addendum acceptance; `removeMany` (up to 100 a call, each external id answered `DELETED`, `NOT_FOUND`, or `LEGAL_HOLD`), the fleet limits on `settings`, and `AppTokenResponse::userId` (0.95.0); `fleetSessionsOpen` on `settings` (0.96.0) | The same, with `client.managedPlayers`, `organizations.revokeToken(id, { endSessions })` (18.16.0) and `orgLegalAcceptanceRequiredOf` (18.17.0); `managedPlayers.deleteMany`, the fleet limits, and `AppTokenResponse.userId` (18.41.0); `fleetSessionsOpen` (18.42.0) | ck-api `v2.52.0` (dev); dev, test and prod since `v2.53.0`, after the organization's admin accepts the Org-Managed Players Addendum in Studio; `deleteManagedPlayers` and `userId` on every app-token answer need Application API `v2.90.0`, the fleet limits `v2.89.0`; `settings` needs `v2.95.0` since 0.96.0 (it selects `fleetSessionsOpen`) |
